@@ -9,7 +9,7 @@
  * - 父插件「读/听」与 git 子插件通过这里的同步只读函数找到已校验安装的工具；
  *   ffmpeg/git 的下载、解压、校验、删除只发生在「工具管理」子插件页面中。
  */
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,6 +23,227 @@ export const TOOL_LABELS: Record<ToolId, string> = {
 export const MANAGED_TOOLS_ROOT = resolve(fileURLToPath(new URL("../sub/toolbox/data/tools/", import.meta.url)));
 export const TOOL_RECORD_NAME = ".install.json";
 export const TOOL_RECORD_SCHEMA = 1;
+export const TOOL_SOURCES_FILE = ".sources.json";
+export const TOOL_SOURCES_SCHEMA = 1;
+
+export type ToolSourceMode = "download" | "local";
+export type ToolSourceSetting = {
+  mode: ToolSourceMode;
+  /** 自定义下载 URL；为空时使用当前平台固定清单的预置 URL。 */
+  downloadUrl?: string;
+  /** 本地可执行文件路径；mode=local 时生效。 */
+  localPath?: string;
+  updatedAt?: string;
+};
+export type ToolSourcesDocument = { schema: number; tools: Partial<Record<ToolId, ToolSourceSetting>> };
+
+function cleanSourcePath(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const text = value.trim();
+  if (!text || text.length > 1000 || /[\x00-\x1f\x7f]/.test(text)) return undefined;
+  return text;
+}
+
+function cleanSourceUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const raw = value.trim();
+  if (!raw || raw.length > 2000) return undefined;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+    return raw;
+  } catch {
+    return undefined;
+  }
+}
+
+export function toolSourcesPath(root = MANAGED_TOOLS_ROOT): string {
+  return join(resolve(root), TOOL_SOURCES_FILE);
+}
+
+/** 同步读取「工具来源选择」（下载 URL / 本地路径）；文件缺失或异常时返回空表，不阻断工具解析。 */
+export function readToolSources(root = MANAGED_TOOLS_ROOT): ToolSourcesDocument {
+  const empty: ToolSourcesDocument = { schema: TOOL_SOURCES_SCHEMA, tools: {} };
+  let raw: any;
+  try {
+    const stat = lstatSync(toolSourcesPath(root));
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 256 * 1024) return empty;
+    raw = JSON.parse(readFileSync(toolSourcesPath(root), "utf8"));
+  } catch {
+    return empty;
+  }
+  if (!raw || typeof raw !== "object" || raw.schema !== TOOL_SOURCES_SCHEMA || !raw.tools || typeof raw.tools !== "object") return empty;
+  const tools: Partial<Record<ToolId, ToolSourceSetting>> = {};
+  for (const id of TOOL_IDS) {
+    const item = raw.tools[id];
+    if (!item || typeof item !== "object") continue;
+    const mode: ToolSourceMode = item.mode === "local" ? "local" : "download";
+    const localPath = cleanSourcePath(item.localPath);
+    const downloadUrl = cleanSourceUrl(item.downloadUrl);
+    if (mode === "local" && !localPath) continue;
+    tools[id] = {
+      mode,
+      ...(downloadUrl ? { downloadUrl } : {}),
+      ...(localPath ? { localPath } : {}),
+      ...(typeof item.updatedAt === "string" ? { updatedAt: item.updatedAt } : {}),
+    };
+  }
+  return { schema: TOOL_SOURCES_SCHEMA, tools };
+}
+
+export function toolSourceFor(toolId: ToolId, options: InspectOptions = {}): ToolSourceSetting | null {
+  return readToolSources(options.root ?? MANAGED_TOOLS_ROOT).tools[toolId] ?? null;
+}
+
+/* ================================ 自定义工具（上传 / URL） ================================ */
+
+export const CUSTOM_TOOL_RECORD_SCHEMA = 2;
+export const CUSTOM_TOOLS_DIRNAME = "custom";
+export const CUSTOM_TOOL_MAX_BYTES = 512 * 1024 * 1024;
+export const CUSTOM_TOOL_MAX_EXPANDED_BYTES = 1024 * 1024 * 1024;
+export const CUSTOM_TOOL_MAX_FILES = 4000;
+export const CUSTOM_TOOL_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+export type CustomToolArchive = "raw" | "zip" | "gzip";
+export type CustomToolSource = { type: "upload" | "url"; url?: string; filename?: string };
+export type CustomToolExecutableRecord = { file: string; bytes: number; sha256: string };
+export type CustomToolInstallRecord = {
+  schema: number;
+  kind: "custom";
+  id: string;
+  name: string;
+  version: string;
+  platform: string;
+  arch: string;
+  installedAt: string;
+  source: CustomToolSource;
+  archive: CustomToolArchive;
+  executable: string;
+  executables: Record<string, CustomToolExecutableRecord>;
+  sha256: string;
+  downloadBytes?: number;
+  files: number;
+  totalBytes: number;
+  license?: string;
+  notes?: string[];
+};
+
+export type InstalledCustomTool = {
+  id: string;
+  name: string;
+  version: string;
+  platform: string;
+  arch: string;
+  dir: string;
+  installedAt: string;
+  record: CustomToolInstallRecord;
+  executables: Record<string, { path: string; file: string; bytes: number; sha256: string }>;
+  executable: { path: string; file: string; bytes: number; sha256: string };
+};
+
+export function isCustomToolId(value: unknown): value is string {
+  return typeof value === "string" && CUSTOM_TOOL_ID_PATTERN.test(value) && value !== "custom";
+}
+
+/** 自定义 ffmpeg/git 作为内置工具的备用版本；其它自定义工具统一键名 tool。 */
+export function customExecutableKey(toolId: string): string {
+  return toolId === "ffmpeg" || toolId === "git" ? toolId : "tool";
+}
+
+function safeVersionPart(version: string): string {
+  return version.replace(/[^A-Za-z0-9._-]/g, "_");
+}
+
+export function customToolInstallDir(toolId: string, version: string, platform: string, arch: string, root = MANAGED_TOOLS_ROOT): string {
+  if (!isCustomToolId(toolId)) throw new Error("自定义工具 ID 无效。");
+  const safeVersion = safeVersionPart(version);
+  return join(resolve(root), CUSTOM_TOOLS_DIRNAME, toolId, `${safeVersion}-${platform}-${arch}`);
+}
+
+function validateCustomRecord(dir: string, dirId: string, platform: string, arch: string): InstalledCustomTool | null {
+  let record: any;
+  try {
+    const stat = lstatSync(join(dir, TOOL_RECORD_NAME));
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) return null;
+    record = JSON.parse(readFileSync(join(dir, TOOL_RECORD_NAME), "utf8"));
+  } catch {
+    return null;
+  }
+  if (!record || typeof record !== "object" || record.schema !== CUSTOM_TOOL_RECORD_SCHEMA || record.kind !== "custom"
+    || record.id !== dirId || !isCustomToolId(record.id) || typeof record.name !== "string" || !record.name.trim()
+    || typeof record.version !== "string" || !record.version.trim()
+    || record.platform !== platform || record.arch !== arch
+    || typeof record.installedAt !== "string" || typeof record.executable !== "string"
+    || typeof record.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(record.sha256)
+    || !record.executables || typeof record.executables !== "object" || Array.isArray(record.executables)) return null;
+  const key = customExecutableKey(dirId);
+  const executables: InstalledCustomTool["executables"] = {};
+  for (const [name, spec] of Object.entries(record.executables as Record<string, any>)) {
+    if (!/^[a-z0-9_-]{1,20}$/i.test(name) || !spec || typeof spec !== "object" || typeof spec.file !== "string"
+      || typeof spec.bytes !== "number" || typeof spec.sha256 !== "string") return null;
+    const full = insideDir(dir, spec.file);
+    if (!full) return null;
+    try {
+      const stat = lstatSync(full);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== spec.bytes) return null;
+    } catch {
+      return null;
+    }
+    executables[name] = { path: full, file: spec.file, bytes: spec.bytes, sha256: spec.sha256 };
+  }
+  const primary = executables[key] ?? executables.tool;
+  if (!primary) return null;
+  return {
+    id: dirId,
+    name: record.name.trim(),
+    version: record.version.trim(),
+    platform: record.platform,
+    arch: record.arch,
+    dir,
+    installedAt: record.installedAt,
+    record: record as CustomToolInstallRecord,
+    executables,
+    executable: primary,
+  };
+}
+
+/** 同步扫描已安装的自定义工具（当前平台/架构，同 id 取最新安装）。 */
+export function scanInstalledCustomTools(options: InspectOptions = {}): InstalledCustomTool[] {
+  const root = resolve(options.root ?? MANAGED_TOOLS_ROOT);
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const base = join(root, CUSTOM_TOOLS_DIRNAME);
+  let ids: any[];
+  try {
+    ids = readdirSync(base, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const best = new Map<string, InstalledCustomTool>();
+  for (const idDir of ids) {
+    if (!idDir.isDirectory() || idDir.isSymbolicLink() || !isCustomToolId(idDir.name)) continue;
+    const idPath = join(base, idDir.name);
+    let versions: any[];
+    try {
+      versions = readdirSync(idPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const versionDir of versions) {
+      if (!versionDir.isDirectory() || versionDir.isSymbolicLink()) continue;
+      const installed = validateCustomRecord(join(idPath, versionDir.name), idDir.name, platform, arch);
+      if (!installed) continue;
+      const prev = best.get(installed.id);
+      if (!prev || installed.installedAt > prev.installedAt) best.set(installed.id, installed);
+    }
+  }
+  return [...best.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export function inspectCustomTool(toolId: string, options: InspectOptions = {}): InstalledCustomTool | null {
+  if (!isCustomToolId(toolId)) return null;
+  return scanInstalledCustomTools(options).find((item) => item.id === toolId) ?? null;
+}
 
 export type ZipExtractEntry = {
   /** ZIP 内的完整成员路径（POSIX 风格，必须与中央目录中的文件名完全一致）。 */
@@ -309,8 +530,8 @@ export function managedGit(options: InspectOptions = {}): ManagedGit | null {
 
 export type ResolvedExecutable = {
   path: string;
-  /** override：用户填写的自定义路径；managed：工具管理下载安装；system：沿用配置值/PATH 命令名（如 ffmpeg、git）。 */
-  source: "override" | "managed" | "system";
+  /** override：设置页填写的自定义路径；local：工具管理选择的本地路径；managed：工具管理下载安装；system：沿用配置值/PATH 命令名（如 ffmpeg、git）。 */
+  source: "override" | "local" | "managed" | "system";
   version?: string;
 };
 
@@ -323,6 +544,12 @@ export type ResolvedExecutable = {
 export function resolveFfmpegExecutable(configured: unknown, options: InspectOptions = {}): ResolvedExecutable {
   const raw = typeof configured === "string" ? configured.trim() : "";
   if (raw && raw !== "ffmpeg") return { path: raw, source: "override" };
+  // 工具管理里用户显式选择的本地路径（不下载，直接调用本机/容器内二进制）。
+  const source = toolSourceFor("ffmpeg", options);
+  if (source?.mode === "local" && source.localPath) return { path: source.localPath, source: "local" };
+  // 用户通过「工具管理」上传/URL/自定义下载安装的 ffmpeg 优先于固定清单版本。
+  const custom = inspectCustomTool("ffmpeg", options);
+  if (custom) return { path: (custom.executables.ffmpeg ?? custom.executable).path, source: "managed", version: custom.version };
   const managed = managedFfmpeg(options);
   if (managed) return { path: managed.ffmpegPath, source: "managed", version: managed.version };
   return { path: raw || "ffmpeg", source: "system" };
@@ -334,6 +561,12 @@ export function resolveFfmpegExecutable(configured: unknown, options: InspectOpt
 export function resolveGitExecutable(configured: unknown, options: InspectOptions = {}): ResolvedExecutable {
   const raw = typeof configured === "string" ? configured.trim() : "";
   if (raw && raw !== "git") return { path: raw, source: "override" };
+  // 工具管理里用户显式选择的本地路径优先于下载安装版本。
+  const source = toolSourceFor("git", options);
+  if (source?.mode === "local" && source.localPath) return { path: source.localPath, source: "local" };
+  // 自定义下载安装的 git 优先于固定清单版本；没有自定义时再回退固定清单/PATH。
+  const custom = inspectCustomTool("git", options);
+  if (custom) return { path: (custom.executables.git ?? custom.executable).path, source: "managed", version: custom.version };
   const managed = managedGit(options);
   if (managed) return { path: managed.gitPath, source: "managed", version: managed.version };
   return { path: raw || "git", source: "system" };

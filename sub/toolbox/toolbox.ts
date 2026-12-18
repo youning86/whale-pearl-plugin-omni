@@ -9,31 +9,52 @@
  */
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { createReadStream, createWriteStream, existsSync } from "node:fs";
+import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { PassThrough, Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createInflateRaw } from "node:zlib";
 import { describeFetchError, errorMessage } from "../../shared/http.ts";
 import {
+  CUSTOM_TOOL_MAX_BYTES,
+  CUSTOM_TOOL_MAX_EXPANDED_BYTES,
+  CUSTOM_TOOL_MAX_FILES,
+  CUSTOM_TOOL_RECORD_SCHEMA,
+  CUSTOM_TOOLS_DIRNAME,
+  customExecutableKey,
+  customToolInstallDir,
+  inspectCustomTool,
   inspectManagedTool,
+  isCustomToolId,
   MANAGED_TOOLS_ROOT,
   manifestDownloadBytes,
   manifestFor,
   platformKey,
+  scanInstalledCustomTools,
   supportedPlatforms,
   TOOL_IDS,
   TOOL_LABELS,
   TOOL_RECORD_NAME,
   TOOL_RECORD_SCHEMA,
   toolInstallDir,
+  toolSourcesPath,
+  readToolSources,
+  TOOL_SOURCES_FILE,
+  TOOL_SOURCES_SCHEMA,
+  type CustomToolArchive,
+  type CustomToolInstallRecord,
+  type CustomToolSource,
   type InspectOptions,
+  type InstalledCustomTool,
   type InstalledTool,
   type ToolArtifact,
   type ToolId,
   type ToolInstallRecord,
   type ToolManifest,
+  type ToolSourceMode,
+  type ToolSourceSetting,
+  type ToolSourcesDocument,
 } from "../../shared/toolbox.ts";
 
 export class ToolboxError extends Error {
@@ -529,6 +550,13 @@ export type ToolState = {
   installed: boolean;
   installedVersion?: string;
   installedAt?: string;
+  /** 下载区当前 URL：优先用户自定义 URL，其次固定清单预置 URL。 */
+  downloadUrl?: string;
+  /** 用户在工具管理里填写的本地路径（不下载直接调用）；与 sourceMode 联动。 */
+  localPath?: string;
+  localPathExists?: boolean;
+  sourceMode: ToolSourceMode;
+  installedSource?: "official" | "custom" | "local";
   busy: boolean;
   phase: ToolPhase;
   downloadedBytes: number;
@@ -566,6 +594,255 @@ function parseToolId(value: unknown): ToolId {
   return value as ToolId;
 }
 
+/* ================================ 自定义工具辅助 ================================ */
+
+export type CustomToolMetaInput = {
+  id?: unknown;
+  name?: unknown;
+  version?: unknown;
+  executable?: unknown;
+  sha256?: unknown;
+  archive?: unknown;
+  license?: unknown;
+  notes?: unknown;
+  url?: unknown;
+  filename?: unknown;
+};
+
+export type CustomToolState = {
+  custom: true;
+  id: string;
+  name: string;
+  version: string;
+  platform: string;
+  sourceType?: "upload" | "url";
+  sourceUrl?: string;
+  filename?: string;
+  archive?: string;
+  installed: boolean;
+  installedVersion?: string;
+  installedAt?: string;
+  executable?: string;
+  executables?: string[];
+  sha256?: string;
+  sizeBytes?: number;
+  files?: number;
+  notes?: string[];
+  busy: boolean;
+  phase: ToolPhase;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+  error?: { code: string; error: string };
+};
+
+type CustomArchiveChoice = "auto" | CustomToolArchive;
+
+type CustomSpec = {
+  id: string;
+  name: string;
+  version: string;
+  platform: string;
+  arch: string;
+  executable?: string;
+  sha256?: string;
+  archive: CustomArchiveChoice;
+  license: string;
+  notes: string[];
+  sourceType: "upload" | "url";
+  url?: string;
+  filename?: string;
+};
+
+type CustomJob = { controller: AbortController; promise: Promise<void>; spec: CustomSpec };
+
+type CustomSourceJob =
+  | { type: "url"; url: string }
+  | { type: "upload"; tempPath: string; downloadBytes: number; sha256: string };
+
+function cleanCustomText(value: unknown, max = 80): string {
+  if (typeof value !== "string") return "";
+  return value.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, max);
+}
+
+function normalizeCustomId(value: unknown): string {
+  if (typeof value !== "string") fail("invalid_input", "自定义工具 ID 必须是字符串。");
+  return value.trim();
+}
+
+function parseCustomSpec(input: CustomToolMetaInput, sourceType: "upload" | "url", platform: string, arch: string): CustomSpec {
+  if (!input || typeof input !== "object" || Array.isArray(input)) fail("invalid_input", "自定义工具参数必须是对象。");
+  const id = normalizeCustomId(input.id);
+  if (!isCustomToolId(id)) fail("invalid_input", "工具 ID 无效：只能使用 1–32 位小写字母、数字、下划线和连字符，且不能为 custom。");
+  const name = cleanCustomText(input.name, 80) || id;
+  const versionRaw = cleanCustomText(input.version, 40) || "custom";
+  if (!/^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/.test(versionRaw)) fail("invalid_input", "版本号无效：只能使用字母、数字和 . _ + -，且不能以符号开头。");
+  let executable: string | undefined;
+  if (input.executable !== undefined && input.executable !== null && String(input.executable).trim() !== "") {
+    const raw = String(input.executable).trim();
+    if (raw.endsWith("/") || raw.endsWith("\\")) fail("invalid_input", "可执行文件路径无效。");
+    executable = safeRelativeParts(raw, "可执行文件").join("/");
+  }
+  const archiveRaw = cleanCustomText(input.archive, 10).toLowerCase() || "auto";
+  if (!["auto", "raw", "zip", "gzip"].includes(archiveRaw)) fail("invalid_input", "包类型只支持 auto / raw / zip / gzip。");
+  let sha256: string | undefined;
+  const shaRaw = cleanCustomText(input.sha256, 80).toLowerCase();
+  if (shaRaw) {
+    if (!/^[a-f0-9]{64}$/.test(shaRaw)) fail("invalid_input", "SHA-256 必须是 64 位十六进制字符串。");
+    sha256 = shaRaw;
+  }
+  const license = cleanCustomText(input.license, 80) || "自定义（用户提供）";
+  const notes = Array.isArray(input.notes)
+    ? input.notes.map((item) => cleanCustomText(item, 160)).filter(Boolean).slice(0, 6)
+    : [];
+  let url: string | undefined;
+  let filename: string | undefined;
+  if (sourceType === "url") {
+    const rawUrl = typeof input.url === "string" ? input.url.trim() : "";
+    if (!rawUrl) fail("invalid_input", "请填写要获取工具的 URL。");
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      fail("invalid_input", "URL 格式无效。");
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") fail("invalid_input", "URL 只支持 http/https。");
+    if (rawUrl.length > 2000) fail("invalid_input", "URL 过长。");
+    url = parsed.href;
+  } else {
+    const rawName = typeof input.filename === "string" ? input.filename.trim() : "";
+    if (rawName) {
+      const base = rawName.split(/[\\/]/).pop() ?? "";
+      if (!base || base.length > 200 || /[\x00-\x1f\x7f]/.test(base) || base === "." || base === "..") fail("invalid_input", "上传文件名无效。");
+      filename = base;
+    }
+  }
+  return { id, name, version: versionRaw, platform, arch, executable, sha256, archive: archiveRaw as CustomArchiveChoice, license, notes, sourceType, url, filename };
+}
+
+function sourceBasename(spec: CustomSpec): string {
+  if (spec.filename) return spec.filename;
+  if (spec.url) {
+    try {
+      const name = decodeURIComponent(new URL(spec.url).pathname.split("/").filter(Boolean).pop() || "");
+      return name;
+    } catch { /* ignore */ }
+  }
+  return "";
+}
+
+function suggestedCustomExecutable(spec: CustomSpec, archive: CustomToolArchive): string | undefined {
+  if (spec.executable) return spec.executable;
+  const win = spec.platform === "win32";
+  if (spec.id === "ffmpeg") return win ? "ffmpeg.exe" : "ffmpeg";
+  if (spec.id === "git") return win ? "git.exe" : "git";
+  if (archive === "zip") return undefined;
+  let base = sourceBasename(spec);
+  if (archive === "gzip" && /\.gz$/i.test(base)) base = base.slice(0, -3);
+  const cleaned = base.replace(/[\x00-\x1f\x7f<>:"|?*\\/]/g, "_").replace(/[. ]+$/g, "").trim();
+  if (cleaned && cleaned !== "." && cleaned !== ".." && cleaned.length <= 160) return cleaned;
+  return win ? "tool.exe" : "tool";
+}
+
+function sniffArchiveKind(path: string): Promise<CustomToolArchive> {
+  return (async () => {
+    const fd = await open(path, "r");
+    try {
+      const buf = Buffer.alloc(8);
+      let filled = 0;
+      while (filled < 8) {
+        const { bytesRead } = await fd.read(buf, filled, 8 - filled, filled);
+        if (!bytesRead) break;
+        filled += bytesRead;
+      }
+      if (filled >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) return "gzip";
+      if (filled >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && ((buf[2] === 0x03 && buf[3] === 0x04) || (buf[2] === 0x05 && buf[3] === 0x06) || (buf[2] === 0x07 && buf[3] === 0x08))) return "zip";
+      return "raw";
+    } finally {
+      await fd.close().catch(() => undefined);
+    }
+  })();
+}
+
+function pickZipExecutable(entries: ZipEntry[], spec: CustomSpec): string | undefined {
+  if (spec.executable) return spec.executable;
+  const files = entries.filter((entry) => !entry.isDirectory);
+  const wanted = new Set([spec.id.toLowerCase(), `${spec.id.toLowerCase()}.exe`, `${customExecutableKey(spec.id)}.exe`]);
+  const matches = files.filter((entry) => wanted.has(entry.name.split("/").pop()!.toLowerCase()));
+  if (matches.length) {
+    matches.sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name));
+    return matches[0].name;
+  }
+  if (files.length === 1) return files[0].name;
+  return undefined;
+}
+
+async function downloadCustomFile(
+  fetchImpl: typeof fetch,
+  url: string,
+  destPath: string,
+  options: {
+    timeoutMs: number;
+    signal: AbortSignal;
+    expectedSha256?: string;
+    progress?: (bytes: number, totalHint?: number) => void;
+  },
+): Promise<{ bytes: number; sha256: string }> {
+  const timeout = AbortSignal.timeout(Math.max(1000, options.timeoutMs));
+  const combined = AbortSignal.any([options.signal, timeout]);
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: "GET",
+      redirect: "follow",
+      signal: combined,
+      headers: { "User-Agent": "whalelife-omni-toolbox/0.1" },
+    });
+  } catch (error) {
+    if (options.signal.aborted) fail("cancelled", "已取消下载。");
+    if (timeout.aborted) fail("timeout", "下载超时。");
+    fail("download_failed", "下载失败：" + describeFetchError(error));
+  }
+  if (!response || !response.ok) fail("download_failed", `下载失败（HTTP ${Number(response?.status ?? 0)}）`);
+  const declared = Number(response.headers?.get?.("content-length") ?? NaN);
+  if (Number.isFinite(declared) && declared > CUSTOM_TOOL_MAX_BYTES) fail("size_limit", "远程文件超过 512 MiB 上限。");
+  let bytes = 0;
+  const hash = createHash("sha256");
+  const meter = new Transform({
+    transform(chunk, _encoding, callback) {
+      try {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        bytes += buf.length;
+        if (bytes > CUSTOM_TOOL_MAX_BYTES) return callback(new ToolboxError("size_limit", "下载内容超过 512 MiB 上限。"));
+        hash.update(buf);
+        options.progress?.(bytes, Number.isFinite(declared) && declared > 0 ? declared : undefined);
+        callback(null, buf);
+      } catch (error) {
+        callback(error as Error);
+      }
+    },
+  });
+  await mkdir(dirname(destPath), { recursive: true });
+  try {
+    const body: any = response.body;
+    const source = body && typeof body[Symbol.asyncIterator] === "function" ? Readable.from(body) : Readable.from([Buffer.from(await response.arrayBuffer())]);
+    await pipeline(source, meter, createWriteStream(destPath, { flags: "wx", mode: 0o600 }), { signal: combined });
+  } catch (error) {
+    await rm(destPath, { force: true }).catch(() => undefined);
+    if (options.signal.aborted) fail("cancelled", "已取消下载。");
+    if (timeout.aborted) fail("timeout", "下载超时。");
+    if (error instanceof ToolboxError) throw error;
+    fail("download_failed", "下载失败：" + messageOf(error));
+  }
+  if (options.signal.aborted) fail("cancelled", "已取消下载。");
+  if (bytes === 0) fail("invalid_input", "下载的文件为空。");
+  const sha256 = hash.digest("hex");
+  if (options.expectedSha256 && sha256 !== options.expectedSha256.toLowerCase()) {
+    fail("checksum_mismatch", "下载文件校验失败（SHA-256 与填写的校验值不匹配），已取消安装。");
+  }
+  return { bytes, sha256 };
+}
+
 export class ToolboxManager {
   readonly root: string;
   readonly platform: string;
@@ -577,10 +854,16 @@ export class ToolboxManager {
   private readonly manifestsOverride?: Partial<Record<ToolId, ToolManifest | null>>;
   private readonly states = new Map<ToolId, InternalState>();
   private readonly jobs = new Map<ToolId, Job>();
+  private readonly customStates = new Map<string, InternalState>();
+  private readonly customSpecs = new Map<string, CustomSpec>();
+  private readonly customJobs = new Map<string, CustomJob>();
+  private readonly customUploading = new Set<string>();
+  private sources: ToolSourcesDocument = { schema: TOOL_SOURCES_SCHEMA, tools: {} };
   private closed = false;
 
   constructor(options: ToolboxManagerOptions = {}) {
     this.root = resolve(options.root ?? MANAGED_TOOLS_ROOT);
+    this.sources = readToolSources(this.root);
     this.platform = options.platform ?? process.platform;
     this.arch = options.arch ?? process.arch;
     this.parentSignal = options.signal ?? new AbortController().signal;
@@ -608,9 +891,39 @@ export class ToolboxManager {
 
   private stateOf(id: ToolId): ToolState {
     const manifest = this.manifestOf(id);
-    const installed = this.installedOf(id);
-    const internal = this.states.get(id)!;
-    const job = this.jobs.get(id);
+    const officialInstalled = this.installedOf(id);
+    const customInstalled = inspectCustomTool(id, this.customInspectOptions());
+    const saved = this.sources.tools[id];
+    const localActive = saved?.mode === "local" && Boolean(saved.localPath);
+    const localPath = saved?.localPath;
+    const localPathExists = localPath ? existsSync(localPath) : undefined;
+    const installed = Boolean(officialInstalled || customInstalled || localActive);
+    const installedSource: ToolState["installedSource"] = localActive ? "local" : customInstalled ? "custom" : officialInstalled ? "official" : undefined;
+    const officialJob = this.jobs.get(id);
+    const customJob = this.customJobs.get(id);
+    const officialInternal = this.states.get(id)!;
+    const customInternal = this.customStates.get(id);
+    const job = customJob ?? officialJob;
+    const internal = customJob
+      ? customInternal!
+      : officialJob
+        ? officialInternal
+        : officialInternal.phase !== "idle"
+          ? officialInternal
+          : customInternal ?? officialInternal;
+    const presetUrl = manifest?.artifacts[0]?.url;
+    const downloadUrl = saved?.downloadUrl || presetUrl || "";
+    const sourceMode: ToolSourceMode = saved?.mode ?? "download";
+    const notes = localActive
+      ? [`已选择本地路径：${localPath}${localPathExists ? "" : "（当前未检测到该文件）"}`, ...(manifest?.notes ?? [])]
+      : customInstalled
+        ? [`已安装自定义下载版本 ${customInstalled.version}（${customInstalled.record.source.type === "url" ? customInstalled.record.source.url : "本地上传"}）`]
+        : manifest?.notes;
+    const executables = localActive
+      ? [String(localPath).split(/[\\/]/).pop() || id]
+      : customInstalled
+        ? Object.keys(customInstalled.executables)
+        : manifest ? Object.keys(manifest.executables) : undefined;
     return {
       id,
       name: TOOL_LABELS[id],
@@ -621,14 +934,25 @@ export class ToolboxManager {
         license: manifest.license,
         source: manifest.source,
         ...(manifest.homepage ? { homepage: manifest.homepage } : {}),
-        ...(manifest.notes ? { notes: manifest.notes } : {}),
         downloadBytes: manifestDownloadBytes(manifest),
-        executables: Object.keys(manifest.executables),
       } : {
         supportedPlatforms: supportedPlatforms(id),
       }),
-      installed: Boolean(installed),
-      ...(installed ? { installedVersion: installed.version, installedAt: installed.installedAt } : {}),
+      ...(notes?.length ? { notes } : {}),
+      ...(downloadUrl ? { downloadUrl } : {}),
+      ...(localPath ? { localPath } : {}),
+      ...(localPathExists !== undefined ? { localPathExists } : {}),
+      sourceMode,
+      ...(installedSource ? { installedSource } : {}),
+      ...(executables ? { executables } : {}),
+      installed,
+      ...(localActive
+        ? { installedVersion: "local" }
+        : customInstalled
+          ? { installedVersion: customInstalled.version, installedAt: customInstalled.installedAt }
+          : officialInstalled
+            ? { installedVersion: officialInstalled.version, installedAt: officialInstalled.installedAt }
+            : {}),
       busy: Boolean(job),
       phase: internal.phase,
       downloadedBytes: internal.downloadedBytes,
@@ -638,11 +962,75 @@ export class ToolboxManager {
     };
   }
 
-  status(): { platform: string; tools: ToolState[] } {
+  private customInspectOptions(): InspectOptions {
+    return { root: this.root, platform: this.platform, arch: this.arch };
+  }
+
+  private customStateOf(id: string, specOverride?: CustomSpec): CustomToolState {
+    const installed: InstalledCustomTool | null = inspectCustomTool(id, this.customInspectOptions());
+    const def = specOverride ?? this.customSpecs.get(id);
+    const internal = this.customStates.get(id) ?? { phase: "idle" as ToolPhase, downloadedBytes: 0, totalBytes: 0, message: "" };
+    const job = this.customJobs.get(id);
+    const source = def
+      ? (def.sourceType === "url" ? { type: "url" as const, ...(def.url ? { url: def.url } : {}) } : { type: "upload" as const, ...(def.filename ? { filename: def.filename } : {}) })
+      : installed?.record.source;
+    const archive = def ? (def.archive === "auto" ? installed?.record.archive : def.archive) : installed?.record.archive;
+    const name = def?.name ?? installed?.name ?? id;
+    const version = def?.version ?? installed?.version ?? "custom";
+    return {
+      custom: true,
+      id,
+      name,
+      version,
+      platform: platformKey(this.platform, this.arch),
+      ...(source ? { sourceType: source.type } : {}),
+      ...(source?.url ? { sourceUrl: source.url } : {}),
+      ...(source?.filename ? { filename: source.filename } : {}),
+      ...(archive ? { archive } : {}),
+      installed: Boolean(installed),
+      ...(installed ? {
+        installedVersion: installed.version,
+        installedAt: installed.installedAt,
+        executable: installed.executable.file,
+        executables: Object.keys(installed.executables),
+        sha256: installed.record.sha256,
+        sizeBytes: installed.record.totalBytes,
+        files: installed.record.files,
+      } : {
+        ...(def?.executable ? { executable: def.executable } : {}),
+        ...(def?.sha256 ? { sha256: def.sha256 } : {}),
+      }),
+      ...(def?.notes.length || installed?.record.notes?.length ? { notes: def?.notes.length ? def.notes : installed?.record.notes } : {}),
+      busy: Boolean(job),
+      phase: internal.phase,
+      downloadedBytes: internal.downloadedBytes,
+      totalBytes: internal.totalBytes,
+      message: internal.message,
+      ...(internal.error ? { error: internal.error } : {}),
+    };
+  }
+
+  status(): { platform: string; tools: ToolState[]; custom: CustomToolState[] } {
+    const customIds = new Set<string>();
+    for (const installed of scanInstalledCustomTools(this.customInspectOptions())) {
+      if (!(TOOL_IDS as readonly string[]).includes(installed.id)) customIds.add(installed.id);
+    }
+    for (const id of this.customStates.keys()) if (!(TOOL_IDS as readonly string[]).includes(id)) customIds.add(id);
+    for (const id of this.customJobs.keys()) if (!(TOOL_IDS as readonly string[]).includes(id)) customIds.add(id);
     return {
       platform: platformKey(this.platform, this.arch),
       tools: TOOL_IDS.map((id) => this.stateOf(id)),
+      custom: [...customIds].sort((a, b) => a.localeCompare(b)).map((id) => this.customStateOf(id)),
     };
+  }
+
+  isCustomBusy(idInput: unknown): boolean {
+    try {
+      const id = normalizeCustomId(idInput);
+      return this.customJobs.has(id) || this.customUploading.has(id);
+    } catch {
+      return false;
+    }
   }
 
   async init(): Promise<void> {
@@ -652,14 +1040,137 @@ export class ToolboxManager {
     if (!info.isDirectory() || info.isSymbolicLink()) fail("unsafe_storage", "工具安装目录异常（不能是符号链接）。");
   }
 
+  private async persistSources(next: ToolSourcesDocument): Promise<void> {
+    await this.init();
+    await writeFile(toolSourcesPath(this.root), JSON.stringify(next, null, 2) + "\n", "utf8");
+  }
+
+  /** 保存用户为 FFmpeg / Git 选择的来源（下载 URL 或本地路径）。 */
+  async setToolSource(tool: unknown, input: { mode?: unknown; downloadUrl?: unknown; localPath?: unknown } = {}): Promise<ToolState> {
+    const id = parseToolId(tool);
+    if (this.closed || this.parentSignal.aborted) fail("stopped", "工具管理已停用。");
+    if (this.jobs.has(id) || this.customJobs.has(id) || this.customUploading.has(id)) fail("busy", "工具正在下载或安装中，暂不能切换来源。");
+    const current = this.sources.tools[id];
+    const modeInput = input.mode;
+    let mode: ToolSourceMode | undefined;
+    if (modeInput !== undefined) {
+      if (modeInput !== "download" && modeInput !== "local") fail("invalid_input", "来源模式只支持 download / local。");
+      mode = modeInput;
+    }
+    let localPath = current?.localPath;
+    if (Object.prototype.hasOwnProperty.call(input, "localPath")) {
+      const raw = input.localPath;
+      if (raw === null || raw === undefined || (typeof raw === "string" && raw.trim() === "")) localPath = undefined;
+      else {
+        const cleaned = typeof raw === "string" ? raw.trim() : "";
+        if (!cleaned || cleaned.length > 1000 || /[\x00-\x1f\x7f]/.test(cleaned)) {
+          fail("invalid_input", "本地路径无效（不能为空、含控制字符，最长 1000 字符）。");
+        }
+        localPath = cleaned;
+      }
+    }
+    let downloadUrl = current?.downloadUrl;
+    if (Object.prototype.hasOwnProperty.call(input, "downloadUrl")) {
+      const raw = input.downloadUrl;
+      if (raw === null || raw === undefined || (typeof raw === "string" && raw.trim() === "")) downloadUrl = undefined;
+      else {
+        const text = typeof raw === "string" ? raw.trim() : "";
+        let parsed: URL;
+        try {
+          parsed = new URL(text);
+        } catch {
+          fail("invalid_input", "下载 URL 格式无效。");
+        }
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") fail("invalid_input", "下载 URL 只支持 http/https。");
+        if (text.length > 2000) fail("invalid_input", "下载 URL 过长。");
+        downloadUrl = text;
+      }
+    }
+    const nextMode: ToolSourceMode = mode ?? current?.mode ?? "download";
+    if (nextMode === "local" && !localPath) fail("invalid_input", "使用本地路径前请填写可执行文件路径。");
+    const setting: ToolSourceSetting = {
+      mode: nextMode,
+      ...(downloadUrl ? { downloadUrl } : {}),
+      ...(localPath ? { localPath } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    const nextDoc: ToolSourcesDocument = { schema: TOOL_SOURCES_SCHEMA, tools: { ...this.sources.tools, [id]: setting } };
+    await this.persistSources(nextDoc);
+    this.sources = nextDoc;
+    return this.stateOf(id);
+  }
+
+  /**
+   * 页面按钮入口：工具可走预置固定清单/自定义下载 URL（下载安装），也可单独调用 setToolSource 选择本地路径。
+   * URL 等于固定清单里的预置地址时仍使用官方固定清单（完整大小/SHA/版本校验）；自定义 URL 则走自定义安装管线。
+   */
+  async installTool(tool: unknown, options: { url?: unknown; sha256?: unknown } = {}): Promise<{ started: boolean; state: ToolState }> {
+    const id = parseToolId(tool);
+    if (this.closed || this.parentSignal.aborted) fail("stopped", "工具管理已停用。");
+    if (this.jobs.has(id) || this.customJobs.has(id) || this.customUploading.has(id)) return { started: false, state: this.stateOf(id) };
+    const rawUrl = typeof options.url === "string" ? options.url.trim() : "";
+    const sha = typeof options.sha256 === "string" ? options.sha256.trim().toLowerCase() : "";
+    if (sha && !/^[a-f0-9]{64}$/.test(sha)) fail("invalid_input", "SHA-256 必须是 64 位十六进制字符串。");
+    const manifest = this.manifestOf(id);
+    const saved = this.sources.tools[id];
+    const url = rawUrl || saved?.downloadUrl || manifest?.artifacts[0]?.url || "";
+    if (url) {
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        fail("invalid_input", "下载 URL 格式无效。");
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") fail("invalid_input", "下载 URL 只支持 http/https。");
+      if (url.length > 2000) fail("invalid_input", "下载 URL 过长。");
+    }
+    if (!url && !manifest) {
+      fail("unsupported_platform", `${TOOL_LABELS[id]} 在当前平台（${platformKey(this.platform, this.arch)}）暂无固定下载资源；请在工具管理填写自定义下载 URL 或使用本地路径。`);
+    }
+    const useOfficial = manifest !== null && (!url || manifest.artifacts.some((artifact) => artifact.url === url));
+    if (useOfficial) {
+      const existingOfficial = this.jobs.get(id);
+      if (existingOfficial) return { started: false, state: this.stateOf(id) };
+      const setting: ToolSourceSetting = {
+        mode: "download",
+        ...(saved?.localPath ? { localPath: saved.localPath } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      const nextDoc: ToolSourcesDocument = { schema: TOOL_SOURCES_SCHEMA, tools: { ...this.sources.tools, [id]: setting } };
+      await this.persistSources(nextDoc);
+      this.sources = nextDoc;
+      return this.install(id);
+    }
+    if (!url) fail("invalid_input", "请填写下载 URL。");
+    const setting: ToolSourceSetting = {
+      mode: "download",
+      downloadUrl: url,
+      ...(saved?.localPath ? { localPath: saved.localPath } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    const nextDoc: ToolSourcesDocument = { schema: TOOL_SOURCES_SCHEMA, tools: { ...this.sources.tools, [id]: setting } };
+    await this.persistSources(nextDoc);
+    this.sources = nextDoc;
+    const customName = id === "ffmpeg" ? "FFmpeg（自定义下载）" : id === "git" ? "Git（自定义下载）" : id;
+    const result = this.installCustomUrl({
+      id,
+      name: customName,
+      version: "custom",
+      url,
+      archive: "auto",
+      ...(sha ? { sha256: sha } : {}),
+    });
+    return { started: result.started, state: this.stateOf(id) };
+  }
+
   install(tool: unknown): { started: boolean; state: ToolState } {
     const id = parseToolId(tool);
     if (this.closed || this.parentSignal.aborted) fail("stopped", "工具管理已停用。");
-    const existing = this.jobs.get(id);
+    const existing = this.jobs.get(id) || this.customJobs.get(id);
     if (existing) return { started: false, state: this.stateOf(id) };
     const manifest = this.manifestOf(id);
     if (!manifest) {
-      fail("unsupported_platform", `${TOOL_LABELS[id]} 在当前平台（${platformKey(this.platform, this.arch)}）暂无固定下载资源；可使用内置/系统实现或在对应功能设置中填写本机工具路径。`);
+      fail("unsupported_platform", `${TOOL_LABELS[id]} 在当前平台（${platformKey(this.platform, this.arch)}）暂无固定下载资源；请在工具管理填写自定义下载 URL 或使用本地路径，或在对应功能设置中填写本机工具路径。`);
     }
     const controller = new AbortController();
     const jobSignal = AbortSignal.any([this.parentSignal, controller.signal]);
@@ -684,47 +1195,398 @@ export class ToolboxManager {
   cancel(tool: unknown): ToolState {
     const id = parseToolId(tool);
     this.jobs.get(id)?.controller.abort();
+    this.customJobs.get(id)?.controller.abort();
     return this.stateOf(id);
   }
 
   async wait(tool: unknown): Promise<ToolState> {
     const id = parseToolId(tool);
-    await this.jobs.get(id)?.promise;
+    await Promise.allSettled([this.jobs.get(id)?.promise, this.customJobs.get(id)?.promise].filter(Boolean));
     return this.stateOf(id);
   }
 
   async remove(tool: unknown): Promise<{ removed: boolean; state: ToolState }> {
     const id = parseToolId(tool);
-    if (this.jobs.has(id)) fail("busy", "工具正在下载或安装中，无法删除。");
+    if (this.jobs.has(id) || this.customJobs.has(id) || this.customUploading.has(id)) fail("busy", "工具正在下载或安装中，无法删除。");
+    let removed = false;
     const manifest = this.manifestOf(id);
-    if (!manifest) {
-      const removedNothing = this.stateOf(id);
-      return { removed: false, state: removedNothing };
+    if (manifest) {
+      const dir = toolInstallDir(manifest, this.root);
+      const info = await lstat(dir).catch(() => null);
+      if (info) {
+        if (!info.isDirectory() || info.isSymbolicLink()) fail("unsafe_storage", "安装目录异常，拒绝删除。");
+        const installed = inspectManagedTool(id, this.inspectOptions(manifest));
+        if (!installed) fail("unsafe_storage", "安装记录异常或与清单不符，拒绝自动删除，请人工检查插件 data/tools 目录。");
+        await rm(dir, { recursive: true, force: true });
+        removed = true;
+      }
     }
-    const dir = toolInstallDir(manifest, this.root);
-    const info = await lstat(dir).catch(() => null);
-    if (!info) {
-      const state = this.stateOf(id);
-      return { removed: false, state };
+    // 也移除自定义下载/上传安装的同 id 版本（ffmpeg / git 可作为内置工具的自定义版本）。
+    const customRemoved = await this.removeCustom(id);
+    if (customRemoved.removed) removed = true;
+    // 若当前选择的是本地路径，则清除该选择并回到下载模式。
+    const saved = this.sources.tools[id];
+    if (saved && (saved.mode === "local" || saved.localPath)) {
+      const setting: ToolSourceSetting = {
+        mode: "download",
+        ...(saved.downloadUrl ? { downloadUrl: saved.downloadUrl } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      const nextDoc: ToolSourcesDocument = { schema: TOOL_SOURCES_SCHEMA, tools: { ...this.sources.tools, [id]: setting } };
+      await this.persistSources(nextDoc);
+      this.sources = nextDoc;
+      removed = true;
     }
-    if (!info.isDirectory() || info.isSymbolicLink()) fail("unsafe_storage", "安装目录异常，拒绝删除。");
-    const installed = inspectManagedTool(id, this.inspectOptions(manifest));
-    if (!installed) fail("unsafe_storage", "安装记录异常或与清单不符，拒绝自动删除，请人工检查插件 data/tools 目录。");
-    await rm(dir, { recursive: true, force: true });
     const internal = this.states.get(id)!;
     internal.phase = "idle";
     internal.downloadedBytes = 0;
     internal.totalBytes = 0;
     internal.message = "";
     delete internal.error;
-    return { removed: true, state: this.stateOf(id) };
+    return { removed, state: this.stateOf(id) };
+  }
+
+  /* ================================ 自定义工具安装 / 管理 ================================ */
+
+  installCustomUrl(input: CustomToolMetaInput): { started: boolean; state: CustomToolState } {
+    if (this.closed || this.parentSignal.aborted) fail("stopped", "工具管理已停用。");
+    const spec = parseCustomSpec(input, "url", this.platform, this.arch);
+    if (this.customJobs.has(spec.id) || this.customUploading.has(spec.id)) fail("busy", "该自定义工具正在上传或安装中。");
+    const controller = new AbortController();
+    const jobSignal = AbortSignal.any([this.parentSignal, controller.signal]);
+    const internal: InternalState = { phase: "downloading", downloadedBytes: 0, totalBytes: 0, message: "正在下载…" };
+    this.customSpecs.set(spec.id, spec);
+    this.customStates.set(spec.id, internal);
+    const entry: CustomJob = { controller, promise: Promise.resolve(), spec };
+    const running = this.runCustomJob(spec, { type: "url", url: spec.url! }, jobSignal, internal, controller)
+      .catch(() => undefined)
+      .finally(() => {
+        if (this.customJobs.get(spec.id) === entry) this.customJobs.delete(spec.id);
+      });
+    entry.promise = running;
+    this.customJobs.set(spec.id, entry);
+    return { started: true, state: this.customStateOf(spec.id, spec) };
+  }
+
+  async uploadCustom(
+    input: CustomToolMetaInput,
+    stream: AsyncIterable<Uint8Array | Buffer | string>,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<{ started: boolean; state: CustomToolState }> {
+    if (this.closed || this.parentSignal.aborted) fail("stopped", "工具管理已停用。");
+    const spec = parseCustomSpec(input, "upload", this.platform, this.arch);
+    if (this.customJobs.has(spec.id) || this.customUploading.has(spec.id)) fail("busy", "该自定义工具正在上传或安装中。");
+    if (!stream || typeof (stream as any)[Symbol.asyncIterator] !== "function") fail("invalid_input", "缺少上传文件内容。");
+    this.customUploading.add(spec.id);
+    let tempPath = "";
+    try {
+      const workRoot = join(this.root, ".tmp");
+      await this.init();
+      await mkdir(workRoot, { recursive: true });
+      const workInfo = await lstat(workRoot);
+      if (!workInfo.isDirectory() || workInfo.isSymbolicLink()) fail("unsafe_storage", "临时目录异常（不能是符号链接）。");
+      tempPath = join(workRoot, `custom-upload-${spec.id}-${randomUUID()}.part`);
+      const uploadSignal = options.signal ? AbortSignal.any([this.parentSignal, options.signal]) : this.parentSignal;
+      if (uploadSignal.aborted) fail("cancelled", "上传已取消。");
+      const written = await this.writeUploaded(stream, tempPath, uploadSignal);
+      if (spec.sha256 && written.sha256 !== spec.sha256) fail("checksum_mismatch", "上传文件校验失败（SHA-256 与填写的校验值不匹配）。");
+      const controller = new AbortController();
+      const jobSignal = AbortSignal.any([this.parentSignal, controller.signal]);
+      const internal: InternalState = { phase: "extracting", downloadedBytes: written.bytes, totalBytes: written.bytes, message: "已上传，正在解压并校验…" };
+      this.customSpecs.set(spec.id, spec);
+      this.customStates.set(spec.id, internal);
+      const source: CustomSourceJob = { type: "upload", tempPath, downloadBytes: written.bytes, sha256: written.sha256 };
+      tempPath = "";
+      const entry: CustomJob = { controller, promise: Promise.resolve(), spec };
+      const running = this.runCustomJob(spec, source, jobSignal, internal, controller)
+        .catch(() => undefined)
+        .finally(() => {
+          if (this.customJobs.get(spec.id) === entry) this.customJobs.delete(spec.id);
+        });
+      entry.promise = running;
+      this.customJobs.set(spec.id, entry);
+      return { started: true, state: this.customStateOf(spec.id, spec) };
+    } catch (error) {
+      if (tempPath) await rm(tempPath, { force: true }).catch(() => undefined);
+      throw error;
+    } finally {
+      this.customUploading.delete(spec.id);
+    }
+  }
+
+  cancelCustom(idInput: unknown): CustomToolState {
+    const id = normalizeCustomId(idInput);
+    if (!isCustomToolId(id)) fail("invalid_input", "自定义工具 ID 无效。");
+    this.customJobs.get(id)?.controller.abort();
+    return this.customStateOf(id);
+  }
+
+  async waitCustom(idInput: unknown): Promise<CustomToolState> {
+    const id = normalizeCustomId(idInput);
+    if (!isCustomToolId(id)) fail("invalid_input", "自定义工具 ID 无效。");
+    await this.customJobs.get(id)?.promise;
+    return this.customStateOf(id);
+  }
+
+  async removeCustom(idInput: unknown): Promise<{ removed: boolean; state: CustomToolState }> {
+    const id = normalizeCustomId(idInput);
+    if (!isCustomToolId(id)) fail("invalid_input", "自定义工具 ID 无效。");
+    if (this.customJobs.has(id) || this.customUploading.has(id)) fail("busy", "该自定义工具正在上传或安装中，无法删除。");
+    const customBase = join(resolve(this.root), CUSTOM_TOOLS_DIRNAME, id);
+    let removed = false;
+    try {
+      const entries = await readdir(customBase, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+        const full = join(customBase, entry.name);
+        const info = await lstat(full).catch(() => null);
+        if (!info || !info.isDirectory() || info.isSymbolicLink()) fail("unsafe_storage", "自定义工具安装目录异常，拒绝删除。");
+        await rm(full, { recursive: true, force: true });
+        removed = true;
+      }
+      if (removed) await rmdir(customBase).catch(() => undefined);
+    } catch (error: any) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+    this.customStates.delete(id);
+    this.customSpecs.delete(id);
+    return { removed, state: this.customStateOf(id) };
+  }
+
+  private async writeUploaded(stream: AsyncIterable<Uint8Array | Buffer | string>, destPath: string, signal: AbortSignal): Promise<{ bytes: number; sha256: string }> {
+    const hash = createHash("sha256");
+    let bytes = 0;
+    const meter = new Transform({
+      transform(chunk, _encoding, callback) {
+        try {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          bytes += buf.length;
+          if (bytes > CUSTOM_TOOL_MAX_BYTES) return callback(new ToolboxError("size_limit", "上传文件超过 512 MiB 上限。"));
+          hash.update(buf);
+          callback(null, buf);
+        } catch (error) {
+          callback(error as Error);
+        }
+      },
+    });
+    try {
+      await pipeline(Readable.from(stream as any), meter, createWriteStream(destPath, { flags: "wx", mode: 0o600 }), { signal });
+    } catch (error) {
+      await rm(destPath, { force: true }).catch(() => undefined);
+      if (signal.aborted || (error as any)?.name === "AbortError") fail("cancelled", "上传已取消。");
+      if (error instanceof ToolboxError) throw error;
+      fail("upload_failed", "上传失败：" + messageOf(error));
+    }
+    if (bytes === 0) {
+      await rm(destPath, { force: true }).catch(() => undefined);
+      fail("invalid_input", "上传文件为空。");
+    }
+    return { bytes, sha256: hash.digest("hex") };
+  }
+
+  private async runCustomJob(
+    spec: CustomSpec,
+    source: CustomSourceJob,
+    signal: AbortSignal,
+    internal: InternalState,
+    controller: AbortController,
+  ): Promise<void> {
+    const workRoot = join(this.root, ".tmp");
+    const jobDir = join(workRoot, `custom-${spec.id}-${randomUUID()}`);
+    let moved = false;
+    let tempSourcePath = source.type === "upload" ? source.tempPath : "";
+    try {
+      await this.init();
+      if (signal.aborted) fail("cancelled", "已取消。");
+      await mkdir(workRoot, { recursive: true });
+      const workInfo = await lstat(workRoot);
+      if (!workInfo.isDirectory() || workInfo.isSymbolicLink()) fail("unsafe_storage", "临时目录异常（不能是符号链接）。");
+      await mkdir(jobDir, { recursive: false });
+      const downloadPath = join(jobDir, "download.part");
+      let downloadedBytes = 0;
+      let downloadSha = "";
+
+      if (source.type === "url") {
+        internal.phase = "downloading";
+        internal.message = "正在下载…";
+        internal.downloadedBytes = 0;
+        internal.totalBytes = 0;
+        const result = await downloadCustomFile(this.fetchImpl, source.url, downloadPath, {
+          timeoutMs: this.timeoutMs,
+          signal,
+          expectedSha256: spec.sha256,
+          progress: (downloaded, hint) => {
+            internal.downloadedBytes = downloaded;
+            if (hint) internal.totalBytes = hint;
+          },
+        });
+        downloadedBytes = result.bytes;
+        downloadSha = result.sha256;
+        internal.downloadedBytes = downloadedBytes;
+        internal.totalBytes = downloadedBytes;
+      } else {
+        if (signal.aborted) fail("cancelled", "已取消。");
+        const info = await lstat(source.tempPath).catch(() => null);
+        if (!info || !info.isFile() || info.isSymbolicLink()) fail("invalid_input", "上传的临时文件异常。");
+        if (info.size < 1) fail("invalid_input", "上传文件为空。");
+        if (info.size > CUSTOM_TOOL_MAX_BYTES) fail("size_limit", "上传文件超过 512 MiB 上限。");
+        await rename(source.tempPath, downloadPath);
+        tempSourcePath = "";
+        downloadedBytes = source.downloadBytes;
+        downloadSha = source.sha256;
+        internal.phase = "extracting";
+        internal.message = "正在解压并校验…";
+        internal.downloadedBytes = downloadedBytes;
+        internal.totalBytes = downloadedBytes;
+      }
+      signal.throwIfAborted();
+      internal.phase = "extracting";
+      internal.message = "正在解压并校验…";
+
+      const kind: CustomToolArchive = spec.archive === "auto" ? await sniffArchiveKind(downloadPath) : spec.archive;
+      let executableRel = "";
+      let files = 0;
+      let extractedBytes = 0;
+      if (kind === "raw") {
+        const chosen = suggestedCustomExecutable(spec, "raw");
+        if (!chosen) fail("invalid_input", "无法确定可执行文件名，请填写「可执行文件路径」。");
+        executableRel = safeRelativeParts(chosen, "可执行文件").join("/");
+        const dest = safeDest(jobDir, executableRel);
+        await mkdir(dirname(dest), { recursive: true });
+        await rename(downloadPath, dest);
+        files = 1;
+        extractedBytes = downloadedBytes;
+      } else if (kind === "gzip") {
+        const chosen = suggestedCustomExecutable(spec, "gzip");
+        if (!chosen) fail("invalid_input", "无法确定解压后的可执行文件名，请填写「可执行文件路径」。");
+        executableRel = safeRelativeParts(chosen, "可执行文件").join("/");
+        const artifact: Extract<ToolArtifact, { kind: "gzip-file" }> = {
+          kind: "gzip-file", url: "", sha256: "", maxBytes: CUSTOM_TOOL_MAX_BYTES, file: executableRel,
+        };
+        const result = await extractGzipArtifact(downloadPath, jobDir, artifact, signal);
+        await rm(downloadPath, { force: true }).catch(() => undefined);
+        files = result.files;
+        extractedBytes = result.bytes;
+      } else {
+        const entries = await readZipEntries(downloadPath);
+        const chosen = pickZipExecutable(entries, spec);
+        if (!chosen) fail("invalid_input", "ZIP 内未找到唯一可执行文件，请填写「可执行文件路径」（压缩包内相对路径，如 bin/ffmpeg）。");
+        executableRel = safeRelativeParts(chosen, "可执行文件").join("/");
+        const artifact: Extract<ToolArtifact, { kind: "zip" }> = {
+          kind: "zip", url: "", sha256: "", maxBytes: CUSTOM_TOOL_MAX_BYTES,
+          maxExpandedBytes: CUSTOM_TOOL_MAX_EXPANDED_BYTES, maxFiles: CUSTOM_TOOL_MAX_FILES, extract: "all",
+        };
+        const result = await extractZipArtifact(downloadPath, jobDir, artifact, signal);
+        await rm(downloadPath, { force: true }).catch(() => undefined);
+        files = result.files;
+        extractedBytes = result.bytes;
+      }
+      signal.throwIfAborted();
+      const execAbs = safeDest(jobDir, executableRel);
+      const execInfo = await lstat(execAbs).catch(() => null);
+      if (!execInfo || !execInfo.isFile() || execInfo.isSymbolicLink()) fail("verify_failed", `缺少可执行文件：${executableRel}`);
+      if (execInfo.size <= 0) fail("verify_failed", `可执行文件为空：${executableRel}`);
+
+      internal.phase = "verifying";
+      internal.message = "正在校验可执行文件…";
+      if (this.platform !== "win32") await chmod(execAbs, 0o755).catch(() => undefined);
+      const execDigest = await sha256File(execAbs, signal);
+      const execKey = customExecutableKey(spec.id);
+      const executables: Record<string, { file: string; bytes: number; sha256: string }> = {
+        [execKey]: { file: executableRel, bytes: execDigest.bytes, sha256: execDigest.sha256 },
+      };
+      if (spec.id === "ffmpeg") {
+        const suffix = executableRel.toLowerCase().endsWith(".exe") ? ".exe" : "";
+        const slash = executableRel.lastIndexOf("/");
+        const probeRel = (slash >= 0 ? executableRel.slice(0, slash + 1) : "") + "ffprobe" + suffix;
+        const probeAbs = safeDest(jobDir, probeRel);
+        const probeInfo = await lstat(probeAbs).catch(() => null);
+        if (probeInfo && probeInfo.isFile() && !probeInfo.isSymbolicLink() && probeInfo.size > 0) {
+          const probeDigest = await sha256File(probeAbs, signal);
+          executables.ffprobe = { file: probeRel, bytes: probeDigest.bytes, sha256: probeDigest.sha256 };
+        }
+      }
+
+      const sourceRecord: CustomToolSource = source.type === "url"
+        ? { type: "url", url: spec.url! }
+        : { type: "upload", ...(spec.filename ? { filename: spec.filename } : {}) };
+      const record: CustomToolInstallRecord = {
+        schema: CUSTOM_TOOL_RECORD_SCHEMA,
+        kind: "custom",
+        id: spec.id,
+        name: spec.name,
+        version: spec.version,
+        platform: this.platform,
+        arch: this.arch,
+        installedAt: new Date().toISOString(),
+        source: sourceRecord,
+        archive: kind,
+        executable: executableRel,
+        executables,
+        sha256: downloadSha,
+        downloadBytes: downloadedBytes,
+        files,
+        totalBytes: extractedBytes,
+        license: spec.license,
+        ...(spec.notes.length ? { notes: spec.notes } : {}),
+      };
+      await writeFile(join(jobDir, TOOL_RECORD_NAME), JSON.stringify(record, null, 2) + "\n", "utf8");
+
+      internal.phase = "installing";
+      internal.message = "正在安装…";
+      const target = customToolInstallDir(spec.id, spec.version, this.platform, this.arch, this.root);
+      const parent = dirname(target);
+      await mkdir(parent, { recursive: true });
+      const parentInfo = await lstat(parent);
+      if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink()) fail("unsafe_storage", "自定义工具安装目录异常。");
+      const existing = await lstat(target).catch(() => null);
+      if (existing) {
+        if (!existing.isDirectory() || existing.isSymbolicLink()) fail("unsafe_storage", "目标安装路径异常，拒绝覆盖。");
+        await rm(target, { recursive: true, force: true });
+      }
+      await rename(jobDir, target);
+      moved = true;
+      // 只保留刚安装的版本，移除同一自定义工具的旧版本目录。
+      try {
+        const targetName = target.split(/[\\/]/).pop();
+        for (const entry of await readdir(parent, { withFileTypes: true })) {
+          if (entry.name === targetName || !entry.isDirectory() || entry.isSymbolicLink()) continue;
+          await rm(join(parent, entry.name), { recursive: true, force: true }).catch(() => undefined);
+        }
+      } catch { /* 忽略旧版本清理失败 */ }
+
+      internal.phase = "done";
+      internal.downloadedBytes = downloadedBytes;
+      internal.totalBytes = downloadedBytes;
+      internal.message = "已安装并通过校验。";
+      delete internal.error;
+    } catch (error) {
+      const wasCancelled = controller.signal.aborted || signal.aborted || this.closed || (error instanceof Error && error.name === "AbortError");
+      const safe = error instanceof ToolboxError ? { code: error.code, error: error.message } : { code: "install_failed", error: messageOf(error) };
+      if (wasCancelled || safe.code === "cancelled") {
+        internal.phase = "cancelled";
+        internal.message = "已取消。";
+        delete internal.error;
+      } else {
+        internal.phase = "error";
+        internal.message = "安装失败。";
+        internal.error = safe;
+      }
+      internal.downloadedBytes = 0;
+    } finally {
+      if (!moved) await rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
+      if (tempSourcePath) await rm(tempSourcePath, { force: true }).catch(() => undefined);
+      await rmdir(workRoot).catch(() => undefined);
+    }
   }
 
   async close(): Promise<void> {
     this.closed = true;
     const jobs = [...this.jobs.values()];
+    const customJobs = [...this.customJobs.values()];
     for (const job of jobs) job.controller.abort();
-    await Promise.allSettled(jobs.map((job) => job.promise));
+    for (const job of customJobs) job.controller.abort();
+    await Promise.allSettled([...jobs.map((job) => job.promise), ...customJobs.map((job) => job.promise)]);
   }
 
   private async runInstall(id: ToolId, manifest: ToolManifest, signal: AbortSignal, controller: AbortController): Promise<void> {

@@ -188,12 +188,18 @@ export function makeCtx(extra: {
 
 export type CapturedResponse = { status: number; headers: Record<string, string>; body: string; json: () => any };
 
-export function fakeReq(body?: unknown): any {
-  const raw = body === undefined ? "" : typeof body === "string" ? body : JSON.stringify(body);
-  async function* iterate() {
-    if (raw) yield Buffer.from(raw, "utf8");
+export function fakeReq(body?: unknown, headers: Record<string, string> = {}): any {
+  const chunks: Buffer[] = [];
+  if (body !== undefined) {
+    if (Buffer.isBuffer(body) || body instanceof Uint8Array || typeof body === "string") chunks.push(Buffer.from(body as any));
+    else chunks.push(Buffer.from(JSON.stringify(body), "utf8"));
   }
-  return iterate();
+  return {
+    headers: Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value])),
+    async *[Symbol.asyncIterator]() {
+      for (const chunk of chunks) if (chunk.length) yield chunk;
+    },
+  };
 }
 
 export function fakeRes(): { res: any; result: () => CapturedResponse } {
@@ -220,9 +226,9 @@ export function fakeRes(): { res: any; result: () => CapturedResponse } {
   };
 }
 
-export async function callHandler(handler: any, body?: unknown): Promise<CapturedResponse> {
+export async function callHandler(handler: any, body?: unknown, headers: Record<string, string> = {}): Promise<CapturedResponse> {
   const { res, result } = fakeRes();
-  await handler(fakeReq(body), res, { signal: new AbortController().signal });
+  await handler(fakeReq(body, headers), res, { signal: new AbortController().signal });
   return result();
 }
 

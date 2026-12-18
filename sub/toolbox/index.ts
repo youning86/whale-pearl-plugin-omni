@@ -39,7 +39,17 @@ export async function apply(ctx: PluginContext): Promise<void> {
             ...(tool.installedVersion ? { installedVersion: tool.installedVersion } : {}),
             ...(tool.busy ? { busy: true, phase: tool.phase } : {}),
           })),
-          hint: "FFmpeg / Git 不会预置在插件包内；请在插件设置页「工具管理」（/plugins/omni/toolbox/）手动下载安装。",
+          custom: status.custom.map((tool) => ({
+            id: tool.id,
+            name: tool.name,
+            version: tool.installedVersion || tool.version,
+            installed: tool.installed,
+            ...(tool.sourceType ? { sourceType: tool.sourceType } : {}),
+            ...(tool.executable ? { executable: tool.executable } : {}),
+            ...(tool.sha256 ? { sha256: tool.sha256 } : {}),
+            ...(tool.busy ? { busy: true, phase: tool.phase } : {}),
+          })),
+          hint: "FFmpeg / Git 不会预置在插件包内；请在插件设置页「工具管理」（/plugins/omni/toolbox/）手动下载安装，或上传/通过 URL 添加自定义工具。模型不能触发下载。",
         };
       } catch (error) {
         return { status: "error", error: errorMessage(error) };

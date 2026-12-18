@@ -128,6 +128,11 @@ test("工具管理页面与 API：只读状态、显式安装/取消/删除、�
     assert.match(script!, /api\/cancel/);
     assert.match(script!, /api\/remove/);
     assert.match(script!, /refresh/);
+    // 宿主 ctx.web.api 只注册 POST 路由：状态读取不能再用无 method 的 GET（会 404「接口不存在」）
+    assert.match(script!, /state=await post\('api\/state'\)/);
+    assert.equal(script!.includes("fetch(BASE+'api/state')"), false);
+    assert.equal(script!.includes('fetch(BASE+"api/state")'), false);
+    assert.match(script!, /return fetch\(BASE\+path,\{method:'POST'/);
 
     const stateHandler = h.apis.get(BASE + "api/state");
     let res = await callHandler(stateHandler);

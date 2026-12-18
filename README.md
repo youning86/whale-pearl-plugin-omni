@@ -304,17 +304,30 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 
 ### 工具管理（`toolbox`）
 
-基础设施子插件：负责把本插件需要的外部工具 **FFmpeg**、**Git** 按需下载、校验并安装到插件自己的 `sub/toolbox/data/tools/<工具>/<版本>-<平台>-<架构>/` 目录。
+基础设施子插件：负责管理本插件需要的外部工具 **FFmpeg**、**Git**（固定清单下载 / 自定义下载 URL / 本地路径直接调用）以及**自定义工具**（手动上传或 URL 获取），安装文件落在插件自己的 `sub/toolbox/data/tools/` 下。
 
-- **不提前预置进插件包**：源码仓库、发行包里没有任何 ffmpeg/git 二进制；安装插件、启动插件、打开页面、调用工具都不会联网下载。只有用户在「工具管理」页面点击「下载并安装」按钮才会从固定 HTTPS 来源下载（固定版本 + 固定 SHA-256 + 大小上限），安装成功后文件落在插件 `data/` 下（随插件数据保留/迁移/备份）。
-- **模型工具只读**：只注册 `omni_toolbox_status`（`danger: safe`），返回各工具是否支持、版本、是否已安装、是否正在下载；不提供任何可让模型触发下载/删除的工具，下载与删除只能在设置页由用户手动操作。
-- **独立于四大功能开关**：`toolbox` 不受「写」等开关影响（读/听的视频处理也需要 FFmpeg）；它自身由宿主插件管理页启停/重载。已安装文件保留在 `data/tools`，停用子插件不会删除已下载工具。
-- 设置页 `/plugins/omni/toolbox/`（GET），接口：
-  - `api/state`（GET）：平台与两个工具的状态（支持平台、版本、下载大小、许可、来源、是否已安装、安装时间、阶段、已下载/总字节、错误）；
-  - `api/install`（POST `{tool:"ffmpeg"|"git"}`）：显式开始下载安装，返回 202；同一工具安装中重复请求会合并为同一任务（`started:false`）；
+- **不提前预置进插件包**：源码仓库、发行包里没有任何 ffmpeg/git 二进制；安装插件、启动插件、打开页面、调用工具都不会联网下载。只有用户在「工具管理」页面点击按钮或提交上传/URL 后才会下载或写入文件，安装成功后文件落在插件 `data/` 下（随插件数据保留/迁移/备份）。
+- **模型工具只读**：只注册 `omni_toolbox_status`（`danger: safe`），返回内置工具与已安装自定义工具的只读状态（是否已安装、版本、可执行文件等）；不提供任何可让模型触发下载/上传/删除的工具，所有安装与删除只能由用户在设置页手动操作。
+- **独立于四大功能开关**：`toolbox` 不受「写」等开关影响（读/听的视频处理也需要 FFmpeg）；它自身由宿主插件管理页启停/重载。已安装文件保留在 `data/tools`，停用子插件不会删除已下载/自定义工具。
+- **内置 FFmpeg / Git 由用户选择来源**：
+  - **网上下载**：每张卡片有「下载地址」输入框，已预置当前平台固定清单中的有效地址（可修改为任意自定义 http/https URL）；自定义 URL 会自动识别 raw 单文件 / ZIP / gzip 并走自定义安装管线，可另填可选 SHA-256。地址保持预置值时走官方固定清单（完整 SHA-256、大小、版本校验）；安装会覆盖/优先于旧版本。
+  - **使用本地路径**：卡片下方可填写本机 / 容器内已有可执行文件路径（如 `/usr/bin/ffmpeg`、`/usr/bin/git`、`C:\...\git.exe`）并点「使用本地路径」，**不下载**，直接调用本地二进制；选择保存在 `data/tools/.sources.json`，重启/重载后仍生效，页面会提示路径当前是否存在。之后点上方下载按钮会切回下载来源；「删除/清除本地路径」会移除已安装文件和本地选择。
+  - 解析优先级：**设置页自定义路径**（`ffmpegPath` / `gitPath` 非默认值）→ **工具管理本地路径** → **工具管理自定义下载版本**（上传 / URL / 自定义 URL 的 ffmpeg/git）→ **固定清单官方安装版本** → **系统 PATH**。旧配置保留的 `"ffmpeg"` / `"git"` 仍兼容。
+- **自定义工具（手动上传 / URL 获取）**：页面提供「自定义工具」表单，支持工具 ID（`ffmpeg` / `git` 或任意通用 ID）、显示名称、版本、获取方式（URL 或本地文件）、可执行文件相对路径（ZIP 内路径如 `bin/ffmpeg`；留空自动识别，如 `ffmpeg`/`ffprobe`/`git` 或唯一文件）、包类型（auto/raw/zip/gzip）和可选 SHA-256。
+  - **工具 ID 填 `ffmpeg` 或 `git`**：作为对应内置工具的自定义版本，状态合并显示在内置卡片中（自定义列表不重复显示），自动带给「读/听」和 Git 子插件使用；例如 linux-x64 没有固定 Git 清单时，可上传/URL 安装自定义 Git。
+  - **其它 ID**：作为通用自定义工具安装到 `data/tools/custom/<id>/<version>-<平台>-<架构>/`，在页面下方列表显示状态与进度，支持取消、删除（只删自有目录）；不会自动执行或暴露为可调用命令，仅供用户管理/查看。
+  - 上传采用原始字节流（`application/octet-stream` + `X-Toolbox-Meta` base64url JSON 头，单次上限 512 MiB），不经过 base64 膨胀；URL 只允许 http/https。自动识别文件头：ZIP 走安全全量解压（拒绝 ZIP64/加密/分卷/符号链接/重复成员/路径穿越/超限，最多 4000 个文件、解压上限 1 GiB），gzip 解单文件，其余按 raw 单文件处理；记录 `.install.json`（schema 2）包含来源、包类型、可执行文件 SHA-256 与实际大小。未填写 SHA-256 时只校验大小与结构，页面已提示仅安装可信来源。
+  - 后台任务在页面断开后继续，每 1 秒轮询状态；安装失败/取消会清理 `.tmp` 暂存目录，不留下半安装状态；`ffmpeg` 自定义 ZIP 若同目录有 `ffprobe(.exe)` 会一并登记。
+- 设置页 `/plugins/omni/toolbox/`（GET 打开页面），接口均通过宿主 `ctx.web.api` 注册为 **POST**（请求体 `{}` 或 JSON）：
+  - `api/state`（POST `{}`）：平台、内置工具状态（含 `sourceMode`、`downloadUrl`、`localPath`、`localPathExists`、`installedSource`、下载进度与错误）以及自定义工具列表 `custom`；
+  - `api/source`（POST `{tool:"ffmpeg"|"git", mode:"local"|"download", localPath?, downloadUrl?}`）：保存本地路径或下载来源选择；
+  - `api/install`（POST `{tool:"ffmpeg"|"git", url?, sha256?}`）：显式开始下载安装，返回 202；`url` 等于固定清单预置地址（或省略且清单存在）时走官方清单，否则走自定义 URL 管线；同一工具安装中重复请求返回 `started:false`；
   - `api/cancel`（POST `{tool}`）：中止下载/解压并清理临时文件，已完成安装不受影响；
-  - `api/remove`（POST `{tool}`）：只删除通过记录校验的自有安装目录；安装中拒绝删除，记录/目录异常时拒绝自动删除。
-- 页面显示每个工具的固定版本、许可、来源、下载大小、进度条与状态按钮（下载并安装 / 重新安装 / 取消 / 删除），后台任务在页面断开后仍继续，每 1 秒自动刷新进度。
+  - `api/remove`（POST `{tool}`）：删除固定清单安装、自定义安装文件并清除本地路径选择；安装中拒绝删除，记录/目录异常时拒绝自动删除；
+  - `api/custom/url`（POST JSON `{id,name?,version?,url,executable?,sha256?,archive?}`）：启动自定义工具 URL 下载安装，返回 202；
+  - `api/custom/upload`（POST 原始文件字节 + `X-Toolbox-Meta` 头）：流式上传到临时文件后启动自定义安装，返回 202；
+  - `api/custom/cancel`（POST `{id}`）与 `api/custom/remove`（POST `{id}`）：取消 / 删除自定义工具。
+- 页面显示每个工具的固定版本/来源/下载大小、自定义下载地址、本地路径、进度条与状态按钮（下载并安装 / 使用本地路径 / 取消 / 删除/清除），并动态列出通用自定义工具。
 
 固定下载清单（`shared/toolbox.ts`）：
 
@@ -324,11 +337,11 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 | FFmpeg（含 ffprobe） | `linux-x64` | 6.0 | `https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-linux-x64.gz` 与 `ffprobe-linux-x64.gz`（GPL-3.0-or-later） | gzip：`17c1ae10...`（28,928,723 字节）/ `88ca6818...`（28,861,806 字节）；解压后 78,683,840 / 78,557,440 字节，SHA-256 分别在清单中固定并二次校验 | 两个 gzip 单文件流式解压，`chmod 755` | `ffmpeg -version` 匹配 `^ffmpeg version 6\.0` |
 | Git（MinGit 便携包） | `win32-x64` | 2.48.1.windows.1 | `https://github.com/git-for-windows/git/releases/download/v2.48.1.windows.1/MinGit-2.48.1-64-bit.zip`（GPL-2.0-only） | `11e8f462726827acccc7ecdad541f2544cbe5506d70fef4fa1ffac7c16288709` | 47,453,267 字节；展开 ≤256 MiB、≤2000 文件（实际约 347 个文件） | `cmd/git.exe --version` 匹配 `^git version 2.48.1` |
 
-- `git` 当前只提供 `win32-x64` 固定清单；`linux-x64` 等平台页面会提示「暂无固定下载清单」，此时 Git 子插件的 `auto` 后端回退内置纯 Node Git（本地操作完整可用），或由用户填写本机/自定义 `gitPath`。
-- **下载/解压安全**：流式下载并实时计算 SHA-256、限制归档字节数；ZIP 由内置解析器读取中央目录，拒绝 ZIP64、加密、分卷、符号链接、重复成员、路径穿越（`..`、绝对路径、反斜杠、Windows 保留名）与超限成员，逐成员校验解压后大小与 CRC32（选择性提取还校验清单 SHA-256）；gzip 校验解压后字节数与 SHA-256。全部文件先写入 `data/tools/.tmp/<工具>-<uuid>/` 暂存目录，校验可执行文件并运行版本命令通过后写 `.install.json` 记录，再原子重命名到正式版本目录；失败/取消会清理暂存目录，不会留下半安装状态。
-- 解析时会重新核对 `.install.json` 与可执行文件存在性/大小（不一致按未安装处理）。`resolveFfmpegExecutable` / `resolveGitExecutable` 的优先级为：**自定义路径覆盖**（`ffmpegPath` 非空且不是 `ffmpeg`；`gitPath` 非空且不是 `git`）→ **工具管理已安装的工具** → **回退系统 PATH 的 `ffmpeg` / `git` 命令**。因此旧配置里保留的 `"ffmpeg"` / `"git"` 仍兼容，但一旦通过工具管理安装，就会自动优先使用管理的版本。
+- `git` 当前只提供 `win32-x64` 固定清单；`linux-x64` 等平台页面不再只提示「暂无固定下载清单」，可直接填写自定义下载 URL 或本地路径使用自定义 Git；也可继续使用 Git 子插件的 `auto` 后端回退内置纯 Node Git（本地操作完整可用）或设置 `gitPath`。
+- **下载/解压安全**：流式下载并实时计算 SHA-256、限制归档字节数；ZIP 由内置解析器读取中央目录，拒绝 ZIP64、加密、分卷、符号链接、重复成员、路径穿越（`..`、绝对路径、反斜杠、Windows 保留名）与超限成员，逐成员校验解压后大小与 CRC32（选择性提取还校验清单 SHA-256）；gzip 校验解压后字节数与 SHA-256。固定清单全部文件先写入 `data/tools/.tmp/<工具>-<uuid>/` 暂存目录，校验可执行文件并运行版本命令通过后写 `.install.json` 记录，再原子重命名到正式版本目录；自定义下载/上传同样写入 `.tmp`，校验后原子安装到目标或 `custom/<id>/<version>-<平台>-<架构>/`；失败/取消会清理暂存目录，不会留下半安装状态。
+- 解析时会重新核对 `.install.json` 与可执行文件存在性/大小（不一致按未安装处理）。`resolveFfmpegExecutable` / `resolveGitExecutable` 的优先级为：**设置页自定义路径覆盖**（`ffmpegPath` 非空且不是 `ffmpeg`；`gitPath` 非空且不是 `git`）→ **工具管理本地路径**（`.sources.json` 中 mode=local）→ **工具管理自定义安装**（上传/URL/自定义 URL 的 ffmpeg/git）→ **固定清单官方安装** → **回退系统 PATH 的 `ffmpeg` / `git` 命令**。因此旧配置里保留的 `"ffmpeg"` / `"git"` 仍兼容，但一旦通过工具管理选择本地路径或安装，就会自动优先使用对应版本。
 - 读视频时若既没有自定义路径、也没有工具管理安装、系统 PATH 也找不到 ffmpeg，会报错并明确提示去「工具管理」子插件手动下载安装；Git `system` 后端找不到时同样提示从「工具管理」安装或改用内置后端。
-- 限制：下载需要插件进程能直连上述 HTTPS 来源（当前没有下载代理配置项）；仅支持清单列出的平台/架构；工具许可与来源在页面展示，安装内容以下载的官方归档为准。
+- 限制：固定清单下载需要插件进程能直连上述 HTTPS 来源（当前没有下载代理配置项），仅支持清单列出的平台/架构；自定义 URL 下载支持 http/https 任意可达地址且仅校验大小/结构/SHA-256（未填 SHA-256 时不做哈希校验），本地路径要求插件进程有权访问并执行该路径；自定义工具是用户提供的任意可执行文件，插件不会校验其版本/签名，请只安装可信来源。工具许可与来源在页面展示，固定清单安装内容以下载的官方归档为准。
 
 ## 目录结构
 
@@ -358,7 +371,7 @@ whalelife-plugin-omni/
            # 工具管理子插件：固定清单下载/校验/安装/删除 FFmpeg 与 Git，页面 + API + 只读状态工具
   shared/toolbox.ts      # FFmpeg/Git 固定清单（版本/URL/SHA-256/大小）、安装记录检查与可执行文件解析
   vendor/silk-wasm/      # SILK v3 解码 WASM（QQ/微信语音）；仓库不预置 ffmpeg/git 二进制
-  tests/                 # 185 个单元/集成测试（node:test，原生 TS 运行）
+  tests/                 # 189 个单元/集成测试（node:test，原生 TS 运行）
 ```
 
 ## 开发与验证
@@ -370,7 +383,7 @@ npm run check   # tsc --noEmit
 npm test        # node --test --test-concurrency=1 tests/*.test.ts
 ```
 
-测试覆盖：配置 sanitize / 脱敏 / 合并（含主模型读图复选框、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），**设置页测试连接**（`normalizeBaseUrl` 裸 IP/域名、ZONOS `/v1/models` + `/v2/speakers` 与 ASR 固定 SenseVoice、OpenAI 模型与音色接口/内置回退、DeepSeek 内置音色与 401 鉴权失败、部分失败警告、取消与无效地址、API 使用未保存地址/令牌且不回退覆盖已保存配置、页面按钮与下拉框），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）。**原生多模态**：复选框勾选/取消/旧宿主回退与工具即时重注册、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（自定义覆盖 > 工具管理 > 系统 PATH）、页面与 API、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。
+测试覆盖：配置 sanitize / 脱敏 / 合并（含主模型读图复选框、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），**设置页测试连接**（`normalizeBaseUrl` 裸 IP/域名、ZONOS `/v1/models` + `/v2/speakers` 与 ASR 固定 SenseVoice、OpenAI 模型与音色接口/内置回退、DeepSeek 内置音色与 401 鉴权失败、部分失败警告、取消与无效地址、API 使用未保存地址/令牌且不回退覆盖已保存配置、页面按钮与下拉框），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）。**原生多模态**：复选框勾选/取消/旧宿主回退与工具即时重注册、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（设置页自定义路径 > 工具管理本地路径 > 自定义下载 > 固定清单 > 系统 PATH）、页面与 API（POST 状态读取）、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。**自定义工具与来源选择**：raw/zip/gzip 上传与 URL 获取、自动识别与 SHA-256 校验、ffmpeg/git 自定义版本合并到内置卡片、`ffprobe(.exe)` 自动登记、参数/平台隔离/删除、内置 FFmpeg/Git 预置 URL 官方清单 vs 自定义 URL vs 本地路径（持久化/重建保留/清除）、上传/URL API 与页面脚本语法（含二进制上传头）。
 
 ## 限制与安全说明
 
