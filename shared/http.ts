@@ -54,9 +54,15 @@ export function isRecord(value: unknown): value is Record<string, any> {
 }
 
 export function normalizeBaseUrl(value: unknown): string {
-  const raw = typeof value === "string" ? value.trim() : "";
-  if (!raw) return "";
+  let raw = typeof value === "string" ? value.trim() : "";
+  if (!raw || /\s/.test(raw) || raw.startsWith("/")) return "";
   try {
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) {
+      // 允许只填 IP:端口 / 域名（默认 http://）；其它非 http(s) scheme 与无点无端口的单词仍拒绝。
+      if (/^[a-z][a-z0-9+.-]*:/i.test(raw) && !/^[^/]+:\d+(?:[/?#]|$)/.test(raw)) return "";
+      if (!/[.:]/.test(raw) && raw.toLowerCase() !== "localhost") return "";
+      raw = "http://" + raw;
+    }
     const url = new URL(raw);
     if (url.protocol !== "http:" && url.protocol !== "https:") return "";
     return url.toString().replace(/\/+$/, "");

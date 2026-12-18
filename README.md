@@ -16,7 +16,7 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 
 ## 四大功能独立开关
 
-父插件设置页 `/plugins/omni/`（也提供 `/plugins/omni/api/config`、`/plugins/omni/api/apply`、`/plugins/omni/api/status`）顶部有四个独立开关，默认全部开启：
+父插件设置页 `/plugins/omni/`（也提供 `/plugins/omni/api/config`、`/plugins/omni/api/apply`、`/plugins/omni/api/probe`、`/plugins/omni/api/status`）顶部有四个独立开关，默认全部开启：
 
 | 配置项 | 默认 | 作用 |
 | --- | --- | --- |
@@ -86,6 +86,19 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 - 兼容 OpenAI 风格服务以 JSON 返回 base64 音频（`audio_base64` / `audioBase64` / `audio` / `data.audio` / `data`，可带 `data:` 前缀）。
 - DeepSeek 风格文本计费字符上限 10000（汉字按 2 计），且响应必须是合法 WAV。
 - 发给 SnowLuma 的调用形式：`sendMediaToPeer({ peer, sender, replyPeer, actionId, parts: [{ type: "voice", mime, base64 }] }, { signal })`；发送失败时工具返回错误，不会静默丢消息。
+
+### 设置页「测试连接」与模型 / 音色下拉框
+
+- 「听」和「说」面板各有一个测试按钮：「测试连接并获取模型」「测试连接并获取模型 / 音色」。填好接口风格、服务地址（可只填 `IP:端口` 或域名，未写协议默认 `http://`，HTTPS 写 `https://`）和令牌后点击，即可探测并填充下方下拉框；**测试只使用当前表单值，不会保存或修改已保存配置**。
+- 令牌留空时服务端回退使用已保存的 Key（方便改地址后直接测试已保存令牌）；输入新令牌时优先用新令牌；勾选「清除已保存的 API Key」时测试请求不带令牌。令牌只随控制台请求发送，不回显、不写入日志或探测结果。
+- 模型 / 音色字段已改为下拉框：
+  - ASR 模型 `asrModel`：探测到的模型列表；当前保存值若不在列表中仍保留为「…（当前）」选项。
+  - TTS 模型 `ttsModel`、默认音色 `ttsVoice`：探测到的模型与音色；`ttsVoice` 始终保留「留空（默认 / 种子音色）」选项，当前保存值不在列表时同样保留。下拉标签由 `textContent` 渲染，外部服务返回的名称不会被当作 HTML 执行。
+- 各风格探测策略（`POST /plugins/omni/api/probe`，`src/probe.ts`，超时 3–15 秒，返回 `{ ok, kind, style, baseUrl?, models:[{id,label?}], voices:[{id,label?}], notes?, warnings?, error? }`）：
+  - **ZONOS（`zonos`）**：`GET /v1/models` 取模型（TTS 为 `zonos3`），`GET /v2/speakers` 取默认音色（返回 `id` 与 `label`，如 `AmericanFemale（default_...）`）；不需要令牌。ASR 模型固定为 `SenseVoice`，探测时用 `/v1/models` 或 `/v2/health` 验证连通性并说明固定模型。
+  - **OpenAI 兼容（`openai`）**：`GET /v1/models`（404 时回退 `/models`）取模型；音色先尝试常见接口（`/v1/audio/voices`、`/v1/voices`、`/v1/tts/voices`、`/v1/audio/speech/voices`），服务端未提供时回退内置常见 OpenAI 音色并给出 `warnings` 提示（以服务端实际支持为准）。
+  - **DeepSeek（`deepseek`）**：`GET /v1/models`（404 时回退 `/models`）取模型列表并验证令牌；TTS 音色为内置 `stella`（海星·女）/ `tide`（暗潮·男），ASR 无音色列表。
+  - 401/403 明确提示鉴权失败；网络错误/超时给出可读原因；只部分成功（例如模型列表失败但音色可用）时返回已取得列表并附 `warnings`。探测结果最多保留 200 项。
 
 ### 读 · 原生多模态 / 远端模型与视频画面准备
 
@@ -327,11 +340,12 @@ whalelife-plugin-omni/
     config.ts            # 配置类型、默认值、sanitize、脱敏、mergeSettings
     tools.ts             # 四大功能工具定义 + 按开关/读模式动态注册注销 + 原生多模态输出校验
     read.ts              # 读：来源加载、PDF 提取、原生/远程多模态、视频画面+ASR
+    probe.ts             # 设置页测试连接：按风格探测模型名称 / 音色名称（ZONOS / OpenAI / DeepSeek）
     video.ts             # 视频采样/场景切换/运动/兜底选帧、自动变化细节、裁剪、拼图、时间覆盖
     media-store.ts       # 会话绑定短期媒体引用：TTL/配额/并发/清理/停用
     scope.ts             # 工具运行作用域：在途跟踪、合并取消信号、关闭有界等待
     write.ts             # 写：工作区路径限制、文件读写/编辑/列表、Shell
-    page.ts              # 父设置页与 /api/config、/api/apply、/api/status、revision/应用状态
+    page.ts              # 父设置页与 /api/config、/api/apply、/api/probe、/api/status、revision/应用状态
   sub/
     sing/  (index.ts, sing.ts, plugin.yaml)
     svg/   (index.ts, svg.ts, plugin.yaml)
@@ -342,7 +356,7 @@ whalelife-plugin-omni/
            # 工具管理子插件：固定清单下载/校验/安装/删除 FFmpeg 与 Git，页面 + API + 只读状态工具
   shared/toolbox.ts      # FFmpeg/Git 固定清单（版本/URL/SHA-256/大小）、安装记录检查与可执行文件解析
   vendor/silk-wasm/      # SILK v3 解码 WASM（QQ/微信语音）；仓库不预置 ffmpeg/git 二进制
-  tests/                 # 174 个单元/集成测试（node:test，原生 TS 运行）
+  tests/                 # 185 个单元/集成测试（node:test，原生 TS 运行）
 ```
 
 ## 开发与验证
@@ -354,7 +368,7 @@ npm run check   # tsc --noEmit
 npm test        # node --test --test-concurrency=1 tests/*.test.ts
 ```
 
-测试覆盖：配置 sanitize / 脱敏 / 合并（含读模式、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）。**原生多模态**：`registerMultimodal` 自动注册 / `remote` / `native` / 旧宿主回退与错误、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（自定义覆盖 > 工具管理 > 系统 PATH）、页面与 API、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。
+测试覆盖：配置 sanitize / 脱敏 / 合并（含读模式、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），**设置页测试连接**（`normalizeBaseUrl` 裸 IP/域名、ZONOS `/v1/models` + `/v2/speakers` 与 ASR 固定 SenseVoice、OpenAI 模型与音色接口/内置回退、DeepSeek 内置音色与 401 鉴权失败、部分失败警告、取消与无效地址、API 使用未保存地址/令牌且不回退覆盖已保存配置、页面按钮与下拉框），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）。**原生多模态**：`registerMultimodal` 自动注册 / `remote` / `native` / 旧宿主回退与错误、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（自定义覆盖 > 工具管理 > 系统 PATH）、页面与 API、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。
 
 ## 限制与安全说明
 

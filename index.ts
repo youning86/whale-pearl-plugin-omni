@@ -23,8 +23,9 @@ import {
   type FeatureKey,
   type Settings,
 } from "./src/config.ts";
-import { synthesizeTts } from "./shared/tts.ts";
-import { transcribeRemoteAudio } from "./shared/asr.ts";
+import { normalizeTtsStyle, synthesizeTts } from "./shared/tts.ts";
+import { normalizeAsrStyle, transcribeRemoteAudio } from "./shared/asr.ts";
+import { probeProvider, type ProbeInput, type ProbeResult } from "./src/probe.ts";
 import { readMedia, type ReadKind, type ReadResult } from "./src/read.ts";
 import { resolveWorkspacePath, workspaceRoot, workspaceRootOf } from "./src/write.ts";
 import { registerOmniTools, type Deps } from "./src/tools.ts";
@@ -341,7 +342,28 @@ export async function apply(ctx: PluginContext): Promise<void> {
     },
   });
 
-  registerSettingsPage(ctx, { snapshot, save: saveAndApply, retryApply });
+  // 设置页「测试连接」：使用当前表单里尚未保存的风格/地址/令牌（留空令牌时回退已保存的 Key）探测模型与音色。
+  const probe = async (input: ProbeInput, options?: { signal?: AbortSignal }): Promise<ProbeResult> => {
+    if (!isRecord(input)) throw new Error("探测请求必须是 JSON 对象");
+    const kind = input.kind === "tts" || input.kind === "asr" ? input.kind : null;
+    if (!kind) throw new Error("kind 必须是 asr 或 tts");
+    const saved = savedSettings;
+    const rawStyle = typeof input.style === "string" && input.style.trim()
+      ? input.style.trim()
+      : (kind === "tts" ? saved.ttsStyle : saved.asrStyle);
+    const style = kind === "tts" ? normalizeTtsStyle(rawStyle) : normalizeAsrStyle(rawStyle);
+    const rawBase = typeof input.baseUrl === "string"
+      ? input.baseUrl
+      : (kind === "tts" ? saved.ttsBaseUrl : saved.asrBaseUrl);
+    const enteredKey = typeof input.apiKey === "string" ? input.apiKey.trim() : "";
+    const savedKey = kind === "tts" ? saved.ttsApiKey : saved.asrApiKey;
+    const apiKey = input.clearKey === true ? "" : (enteredKey || savedKey);
+    const configuredTimeout = kind === "tts" ? saved.ttsTimeoutMs : saved.asrTimeoutMs;
+    const timeoutMs = Math.min(15000, Math.max(3000, configuredTimeout || 10000));
+    return await probeProvider({ kind, style, baseUrl: rawBase, apiKey, timeoutMs, signal: options?.signal });
+  };
+
+  registerSettingsPage(ctx, { snapshot, save: saveAndApply, retryApply, probe });
 
   ctx.effect?.(() => async () => {
     // 停用时先同步撤销工具入口并取消在途调用，再等待串行保存/应用队列收尾，最后清理媒体临时文件。

@@ -7,6 +7,7 @@ import type { PluginContext } from "../shared/context.ts";
 import { escapeHtml, errorMessage, jsonReply, readBody } from "../shared/http.ts";
 import { ASR_LANGUAGE_CODES } from "../shared/asr.ts";
 import { redacted, type RedactedSettings, type Settings } from "./config.ts";
+import type { ProbeInput, ProbeResult } from "./probe.ts";
 
 export const BASE = "/plugins/omni/";
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'self'";
@@ -57,6 +58,7 @@ const STYLE = [
   ".ok{color:#1a7f37}.bad{color:#cf222e}.warn{color:#9a6700}",
   "code{font-family:ui-monospace,Consolas,monospace;font-size:12px}",
   ".savebar{position:sticky;bottom:10px;z-index:2;margin-top:16px;padding:10px 14px;border:1px solid color-mix(in srgb,CanvasText 15%,transparent);border-radius:12px;background:Canvas;box-shadow:0 4px 16px color-mix(in srgb,CanvasText 10%,transparent)}",
+  ".probe-row{margin-top:6px}.probe-row button{white-space:nowrap}.probe-msg{flex:1 1 260px;margin:0}",
   "@media (max-width:760px){.layout{grid-template-columns:1fr;min-height:0}.tabs{position:static;height:auto;min-height:0;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid color-mix(in srgb,CanvasText 12%,transparent);padding:8px}.tab{width:auto;min-width:132px;padding:10px 12px;gap:8px}.tab-sub{display:none}.content{padding:16px 14px 48px}}",
 ].join("");
 
@@ -122,22 +124,30 @@ ${body}
   const enableLabels = enableDefs.map((item) => `<label class="enable-line" data-enable-for="${item.key}"${item.key === "listen" ? "" : " hidden"}><input id="${item.key}Enabled" type="checkbox"${item.checked ? " checked" : ""}> <span>${item.labelHtml}</span></label>`).join("\n");
   const enableHints = enableDefs.map((item) => `<p class="hint enable-hint" data-enable-hint="${item.key}"${item.key === "listen" ? "" : " hidden"}>${escapeHtml(item.hint)}</p>`).join("\n");
 
+  const modelSelect = (id: string, label: string, selected: string, defaults: string[]): string => {
+    const values = [...new Set([selected, ...defaults].filter((value) => typeof value === "string" && value !== ""))];
+    return `<div><label class="field" for="${id}">${escapeHtml(label)}</label><select id="${id}">${options(values.length ? values : [""], selected || values[0] || "")}</select></div>`;
+  };
+  const ttsVoiceField = `<div><label class="field" for="ttsVoice">默认音色 / 声音</label><select id="ttsVoice">${options(["", ...(view.ttsVoice ? [view.ttsVoice] : [])], view.ttsVoice, { "": "留空（默认 / 种子音色）" })}</select></div>`;
+
   const listenBody = `<div class="grid">
 <div><label class="field" for="asrStyle">接口风格</label><select id="asrStyle">${options(["zonos", "openai", "deepseek"], view.asrStyle, { zonos: "ZONOS 本地 /v1/audio/transcriptions（SenseVoice，无需 Key）", openai: "OpenAI 兼容 /v1/audio/transcriptions", deepseek: "DeepSeek /v1/tools/asr" })}</select></div>
-${input("asrBaseUrl", "ASR 服务地址", view.asrBaseUrl, "text", 'placeholder="http://zonos3.lan 或 https://api.deepseek.com"')}
-<div><label class="field" for="asrApiKey">ASR API Key</label><input id="asrApiKey" type="password" autocomplete="off" value="" placeholder="${escapeHtml(keyHint(view.hasAsrKey))}"><label class="check"><input id="clearAsrApiKey" type="checkbox"> 清除已保存的 ASR API Key</label></div>
-${input("asrModel", "ASR 模型（ZONOS / OpenAI 风格）", view.asrModel, "text", 'placeholder="sensevoice / whisper-1"')}
+${input("asrBaseUrl", "ASR 服务地址", view.asrBaseUrl, "text", 'placeholder="192.168.1.4:1919 / zonos3.lan / https://api.deepseek.com"')}
+<div><label class="field" for="asrApiKey">ASR API Key / 令牌</label><input id="asrApiKey" type="password" autocomplete="off" value="" placeholder="${escapeHtml(keyHint(view.hasAsrKey))}"><label class="check"><input id="clearAsrApiKey" type="checkbox"> 清除已保存的 ASR API Key</label></div>
+<div class="row probe-row"><button id="asrProbeBtn" type="button">测试连接并获取模型</button><span id="asrProbeMsg" class="hint probe-msg" role="status" aria-live="polite">填好服务地址与令牌后点击测试；获取到的模型会进入下方下拉框。</span></div>
+${modelSelect("asrModel", "ASR 模型（ZONOS / OpenAI 风格）", view.asrModel, ["sensevoice", "whisper-1"])}
 <div><label class="field" for="asrLanguage">ASR 语言</label><select id="asrLanguage">${options(ASR_LANGUAGE_CODES, view.asrLanguage, asrLangLabels)}</select></div>
 ${input("asrTimeoutMs", "ASR 超时（毫秒）", view.asrTimeoutMs, "number", 'min="5000" max="600000"')}
 ${input("ffmpegPath", "ffmpeg 路径（可选）", view.ffmpegPath, "text", 'placeholder="留空：优先使用「工具管理」下载的 ffmpeg；也可填本机路径或 ffmpeg"')}
-</div><p class="hint">ZONOS 风格直连内网 ZONOS3-mini 的 /v1/audio/transcriptions（model=sensevoice、language、response_format=verbose_json），不需要 API Key，服务端用自带 ffmpeg 解码常见音频；OpenAI 兼容风格适合其它 /v1/audio/transcriptions 服务；DeepSeek 风格需要 API Key，只接受 16 位 WAV / Ogg Opus，其它格式需 ffmpeg 转码。SILK 语音（QQ / 微信）三种风格都先用内置解码器转成 WAV 再上传。FFmpeg 不预置在插件内：可在宿主顶部「工具管理」子插件手动下载安装，视频抽帧与音频转码会自动优先使用；此处自定义路径作为覆盖。</p>`;
+</div><p class="hint">地址可只填 IP:端口 或域名（未写协议默认 http://，HTTPS 请写 https://）。ZONOS 风格直连内网 ZONOS3-mini 的 /v1/audio/transcriptions（model=sensevoice、language、response_format=verbose_json），不需要 API Key，服务端用自带 ffmpeg 解码常见音频；OpenAI 兼容风格适合其它 /v1/audio/transcriptions 服务；DeepSeek 风格需要 API Key，只接受 16 位 WAV / Ogg Opus，其它格式需 ffmpeg 转码。SILK 语音（QQ / 微信）三种风格都先用内置解码器转成 WAV 再上传。FFmpeg 不预置在插件内：可在宿主顶部「工具管理」子插件手动下载安装，视频抽帧与音频转码会自动优先使用；此处自定义路径作为覆盖。</p>`;
 
   const speakBody = `<div class="grid">
 <div><label class="field" for="ttsStyle">接口风格</label><select id="ttsStyle">${options(["zonos", "openai", "deepseek"], view.ttsStyle, { zonos: "ZONOS 原生 /v2/generate", openai: "OpenAI 兼容 /v1/audio/speech", deepseek: "DeepSeek /v1/tools/tts" })}</select></div>
-${input("ttsBaseUrl", "TTS 服务地址", view.ttsBaseUrl, "text", 'placeholder="http://zonos3.lan 或 https://api.openai.com"')}
-<div><label class="field" for="ttsApiKey">TTS API Key</label><input id="ttsApiKey" type="password" autocomplete="off" value="" placeholder="${escapeHtml(keyHint(view.hasTtsKey))}"><label class="check"><input id="clearTtsApiKey" type="checkbox"> 清除已保存的 TTS API Key</label></div>
-${input("ttsModel", "TTS 模型（OpenAI 风格）", view.ttsModel, "text", 'placeholder="tts-1"')}
-${input("ttsVoice", "默认音色 / 声音", view.ttsVoice, "text", 'placeholder="留空：ZONOS 用种子音色；OpenAI 用 alloy；DeepSeek 用 stella"')}
+${input("ttsBaseUrl", "TTS 服务地址", view.ttsBaseUrl, "text", 'placeholder="192.168.1.4:1919 / zonos3.lan / https://api.openai.com"')}
+<div><label class="field" for="ttsApiKey">TTS API Key / 令牌</label><input id="ttsApiKey" type="password" autocomplete="off" value="" placeholder="${escapeHtml(keyHint(view.hasTtsKey))}"><label class="check"><input id="clearTtsApiKey" type="checkbox"> 清除已保存的 TTS API Key</label></div>
+<div class="row probe-row"><button id="ttsProbeBtn" type="button">测试连接并获取模型 / 音色</button><span id="ttsProbeMsg" class="hint probe-msg" role="status" aria-live="polite">填好服务地址与令牌后点击测试；获取到的模型与音色会进入下方下拉框。</span></div>
+${modelSelect("ttsModel", "TTS 模型（OpenAI / ZONOS）", view.ttsModel, ["tts-1", "gpt-4o-mini-tts"])}
+${ttsVoiceField}
 ${input("ttsLanguage", "TTS 语言（ZONOS 风格）", view.ttsLanguage, "text", 'placeholder="cmn"')}
 ${input("ttsSeed", "TTS 种子（ZONOS 风格）", view.ttsSeed, "number", 'min="0" max="2147483647"')}
 ${input("ttsMaxChars", "单句最大字符数", view.ttsMaxChars, "number", 'min="20" max="10000"')}
@@ -145,7 +155,7 @@ ${input("ttsTimeoutMs", "TTS 超时（毫秒）", view.ttsTimeoutMs, "number", '
 ${input("defaultPeer", "默认 QQ 发送目标", view.defaultPeer, "text", 'placeholder="private:<QQ号> 或 group:<群号>"')}
 </div>
 ${checkbox("keepAudio", "发送 QQ 语音时也保留一份音频到工作区 audio/", view.keepAudio)}
-<p class="hint">ZONOS 原生风格直连 ZONOS3-mini 的 /v2/generate（format=wav、stream=false），支持 speaker_embedding_id 音色与 seed 固定随机音色，响应会校验为合法 WAV；OpenAI 兼容风格适合任意远程 /v1/audio/speech 服务；DeepSeek 风格使用 /v1/tools/tts。没有 QQ 目标或未接入 SnowLuma 时会把音频保存到工作区并返回路径。子插件「唱歌」也在本分类下，禁用「说」时其工具同步隐藏。</p>`;
+<p class="hint">地址可只填 IP:端口 或域名（未写协议默认 http://，HTTPS 请写 https://）。ZONOS 原生风格直连 ZONOS3-mini 的 /v2/generate（format=wav、stream=false），支持 speaker_embedding_id 音色与 seed 固定随机音色，响应会校验为合法 WAV；OpenAI 兼容风格适合任意远程 /v1/audio/speech 服务；DeepSeek 风格使用 /v1/tools/tts。没有 QQ 目标或未接入 SnowLuma 时会把音频保存到工作区并返回路径。子插件「唱歌」也在本分类下，禁用「说」时其工具同步隐藏。</p>`;
 
   const readBody = `<div class="grid">
 <div><label class="field" for="readMode">理解模式（图片 / 视频）</label><select id="readMode">${options(["auto", "remote", "native"], view.readMode, { auto: "auto（宿主支持原生多模态时主模型直接看图，否则远程模型）", remote: "remote（始终调用远端多模态模型）", native: "native（主模型直接接收原生图片块）" })}</select></div>
@@ -224,6 +234,62 @@ const api=async(p,b)=>{
   }
   return d;
 };
+function fillProbeSelect(id,items,opts){
+  opts=opts||{};
+  const sel=$(id);if(!sel)return;
+  const current=sel.value;
+  const list=[];
+  if(opts.allowEmpty)list.push({value:'',label:opts.emptyLabel||'（默认）'});
+  for(const item of (Array.isArray(items)?items:[])){
+    if(!item||typeof item.id!=='string'||!item.id)continue;
+    const value=item.id;
+    const label=(typeof item.label==='string'&&item.label&&item.label!==value)?(item.label+'（'+value+'）'):value;
+    if(!list.some((entry)=>entry.value===value))list.push({value,label});
+  }
+  if(current&&!list.some((entry)=>entry.value===current))list.push({value:current,label:current+'（当前）'});
+  if(!list.length)list.push({value:opts.fallback||'',label:opts.fallbackLabel||'（暂无可用项）'});
+  const frag=document.createDocumentFragment();
+  for(const entry of list){const el=document.createElement('option');el.value=entry.value;el.textContent=entry.label;frag.appendChild(el);}
+  sel.replaceChildren(frag);
+  sel.value=list.some((entry)=>entry.value===current)?current:(list[0]?list[0].value:'');
+}
+const PROBE_KINDS={asr:{prefix:'asr',keyClear:'clearAsrApiKey'},tts:{prefix:'tts',keyClear:'clearTtsApiKey'}};
+async function runProbe(kind){
+  const cfg=PROBE_KINDS[kind];if(!cfg)return;
+  const btn=$(cfg.prefix+'ProbeBtn');const msg=$(cfg.prefix+'ProbeMsg');
+  if(!btn||!msg)return;
+  const original=btn.textContent;
+  btn.disabled=true;btn.textContent='正在测试连接…';
+  msg.className='hint probe-msg';msg.textContent='正在请求模型'+(kind==='tts'?'与音色':'')+'列表…';
+  try{
+    const r=await api('api/probe',{
+      kind,
+      style:$(cfg.prefix+'Style').value,
+      baseUrl:$(cfg.prefix+'BaseUrl').value,
+      apiKey:$(cfg.prefix+'ApiKey').value,
+      clearKey:$(cfg.keyClear).checked,
+    });
+    const models=Array.isArray(r.models)?r.models:[];
+    const voices=Array.isArray(r.voices)?r.voices:[];
+    if(kind==='asr'){
+      fillProbeSelect('asrModel',models,{fallback:$('asrModel').value});
+    }else{
+      fillProbeSelect('ttsModel',models,{fallback:$('ttsModel').value});
+      fillProbeSelect('ttsVoice',voices,{allowEmpty:true,emptyLabel:'留空（默认 / 种子音色）',fallback:$('ttsVoice').value});
+    }
+    const notes=[].concat(Array.isArray(r.notes)?r.notes:[],Array.isArray(r.warnings)?r.warnings:[]);
+    const summary='连接成功：获取 '+models.length+' 个模型'+(kind==='tts'?('、'+voices.length+' 个音色'):'');
+    msg.className='hint probe-msg '+((Array.isArray(r.warnings)&&r.warnings.length)?'warn':'ok');
+    msg.textContent=summary+(notes.length?('。'+notes.join('；')):'。');
+  }catch(e){
+    msg.className='hint probe-msg bad';
+    msg.textContent='测试失败：'+(e&&e.message?e.message:'未知错误');
+  }finally{
+    btn.disabled=false;btn.textContent=original;
+  }
+}
+$('asrProbeBtn').addEventListener('click',()=>runProbe('asr'));
+$('ttsProbeBtn').addEventListener('click',()=>runProbe('tts'));
 const TABS=['listen','speak','read','write'];
 const tabEls=Array.from(document.querySelectorAll('[role="tab"][data-tab]'));
 const panelEls=Array.from(document.querySelectorAll('[role="tabpanel"][data-panel]'));
@@ -346,6 +412,7 @@ export type ParentPageOptions = {
   snapshot(): Promise<{ config: RedactedSettings; workspaceRoot: string; canSendVoice: boolean; meta: ApplyMeta }>;
   save(patch: unknown, options?: { revision?: string; apply?: boolean }): Promise<SaveResult>;
   retryApply(revision?: string): Promise<SaveResult>;
+  probe(input: ProbeInput, options?: { signal?: AbortSignal }): Promise<ProbeResult>;
 };
 
 export function registerSettingsPage(ctx: PluginContext, options: ParentPageOptions): void {
@@ -387,6 +454,17 @@ export function registerSettingsPage(ctx: PluginContext, options: ParentPageOpti
       const result = await options.retryApply(revision);
       const snap = await options.snapshot();
       jsonReply(res, result.ok ? 200 : 400, { ...result, ...snap });
+    } catch (error) {
+      jsonReply(res, 400, { ok: false, error: errorMessage(error) });
+    }
+  });
+
+  ctx.web.api(BASE + "api/probe", async (req: any, res: any, context?: { signal?: AbortSignal }) => {
+    try {
+      const body = await readBody(req, 16 * 1024);
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("请求体必须是 JSON 对象");
+      const result = await options.probe(body as ProbeInput, { signal: context?.signal });
+      jsonReply(res, 200, result);
     } catch (error) {
       jsonReply(res, 400, { ok: false, error: errorMessage(error) });
     }
