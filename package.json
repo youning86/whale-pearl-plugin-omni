@@ -1,0 +1,19 @@
+{
+  "name": "whalelife-plugin-omni",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WhaleLife 插件「听说读写」：听/说/读/写四大功能独立开关，含唱歌、SVG 绘画与 ComfyUI 子插件",
+  "license": "AGPL-3.0-only",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 tests/*.test.ts",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.3"
+  }
+}

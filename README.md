@@ -1,0 +1,374 @@
+# 听说读写（whalelife-plugin-omni）
+
+WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说（远程 TTS）**、**读（图片 / 视频 / PDF / 文本）**、**写（工作区文件 / Shell）** 四个功能收进一个父插件，并附带五个派生子插件（唱歌、SVG 绘画、ComfyUI、Git 仓库、工具管理）：
+
+| 功能 | 说明 | 派生子插件 |
+| --- | --- | --- |
+| 听 `listen` | 调远程 ASR 把音频转成文字（QQ SILK 语音内置解码，其他格式按需 ffmpeg 转码） | — |
+| 说 `speak` | 调远程 TTS 把文本合成语音，可经 SnowLuma 发 QQ 语音，否则保存到工作区 | **唱歌** `sing` |
+| 读 `read` | 图片 / 视频 / PDF / 文本；支持**原生多模态**（主模型直接接收图片块）或远程多模态模型；视频智能选帧、全景 + 局部变化细节、拼图、裁剪、时间续看 + 可选 ASR 音轨转写，PDF 提取文本 | — |
+| 写 `write` | 工作区文件读写 / 精确编辑 / 列目录 + Shell 执行（可配置工作区根目录，越界拒绝） | **SVG 绘画** `svg`、**ComfyUI** `comfy`、**Git 仓库** `git` |
+| 基础设施 | **不预置任何外部工具二进制**；按固定清单下载、校验、管理 FFmpeg / Git 到插件 `data/tools`，供「读/听」视频处理与 Git 子插件优先使用 | **工具管理** `toolbox` |
+
+- 插件 ID：`omni`，显示名：**听说读写**，依赖 `web`、`tools`，可选依赖 `snowluma`；`sub: [sing, svg, comfy, git, toolbox]`。
+- 子插件 ID：`sing`、`svg`、`comfy`、`git`、`toolbox`（完整 ID `omni/sing`、`omni/svg`、`omni/comfy`、`omni/git`、`omni/toolbox`），父插件 `console.groupChildren: true` 收纳到父级工作区。
+- 语音、视觉模型、唱歌、ComfyUI 均为**远程 API 或主模型原生多模态**，不绑定本机显卡，不包含本地推理模型（只有读视频抽帧 / 音频处理需要本机 `ffmpeg`）。
+
+## 四大功能独立开关
+
+父插件设置页 `/plugins/omni/`（也提供 `/plugins/omni/api/config`、`/plugins/omni/api/apply`、`/plugins/omni/api/status`）顶部有四个独立开关，默认全部开启：
+
+| 配置项 | 默认 | 作用 |
+| --- | --- | --- |
+| `listenEnabled` | `true` | 启用「听」：注册 `omni_transcribe` |
+| `speakEnabled` | `true` | 启用「说」：注册 `omni_speak`，子插件 `sing` 同步上下线 |
+| `readEnabled` | `true` | 启用「读」：注册 `omni_read` |
+| `writeEnabled` | `true` | 启用「写」：注册 `omni_file_*`、`omni_shell_exec`，子插件 `svg` / `comfy` / `git` 同步上下线 |
+
+- **保存并应用 / 动态注册注销**：设置页复选框切换即时提交（带 `revision` 与 `apply:true`），底部按钮为「保存并应用」；应用时按开关重新计算工具集合并调用宿主返回的 disposer 卸载被关闭的工具，再注册新工具。模型看不到也无法调用已禁用的功能；`omni_status` 始终保留。详细生命周期与失败重试见下文「保存并应用（revision 与串行队列）」。
+- **旧作用域取消**：应用新设置时会关闭旧 `ToolScope`：撤销/卸载旧工具入口、取消并等待在途调用（有界等待），旧工具引用之后调用会返回「本次调用已取消或设置已更新，请重新调用」，不会发起新动作。每个工具执行前仍会再次检查对应功能开关。
+- **广播子插件**：父插件**成功应用**设置后发出 `plugin:omni:settings-changed`，载荷 `{ features: { listen, speak, read, write } }`。`sing` 跟随 `speak`，`svg` / `comfy` / `git` 跟随 `write`；子插件初始加载时也会通过 `omni` 服务读取一次当前功能开关。
+- 子插件自身还有独立的「启用」开关，可单独停用；父功能禁用时，子插件工具一律下线。
+
+## 父插件工具一览
+
+| 工具 | 功能 | danger | 说明 |
+| --- | --- | --- | --- |
+| `omni_status` | 始终可用 | `safe` | 查看四项功能开关、ASR/TTS/读模型配置摘要（密钥只显示是否已配置）、读模式 / 实际工具模式（`native` / `remote` / `unavailable`）/ 宿主是否支持原生多模态 / 视频画面默认参数、短期媒体引用用量与配额、工作区路径、SnowLuma 可否发 QQ 语音与缺失配置提醒 |
+| `omni_transcribe` | 听 | `safe` | 输入 `base64` / `path` / `url`（可选 `filename`、`language`），调远程 ASR 返回 `text`、`durationMs`、`requestId`、`engine` |
+| `omni_speak` | 说 | `safe` | 输入 `text`（可选 `voice`、`language`、`peer`），合成音频；传 `peer`（`private:<QQ号>` / `group:<群号>`）或配置了 `defaultPeer` 且 SnowLuma 可用时发 QQ 语音，否则存到工作区 `audio/` 返回路径；`keepAudio=true` 时发送也保留文件 |
+| `omni_read` | 读 | `safe` | 来源 `mediaRef` / `path` / `url` / `base64` 四选一（`mediaRef` 需可信会话 ID，见「短期媒体引用」）；可选 `kind`（`auto/image/video/pdf/text`）、`prompt`、视频参数 `fromSeconds` / `toSeconds` / `atSeconds` / `detail`（`auto/overview/detail`）/ `layout`（`frames/sheet`）/ `focus`（`whole/auto`）/ `maxFrames`（2–8）/ `sampleFps`（1/2/4/6）/ `crop`（0–1 比例的 `x,y,width,height`）。原生模式返回 `{ content: [text, image...], receipt }` 给主模型直接看；远程 JSON 模式返回文本结果字段（`kind/filename/text/frames/coverage/detail/layout/focus/crop/sheet/framesMeta...`）。视频用 ffmpeg 智能选帧并按时间段转写音频，PDF 提取文本，文本直接返回；远程模式下传 `prompt` 时文本/PDF 也交给模型回答 |
+| `omni_file_read` | 写 | `safe` | 读取工作区内文本文件（可选 `maxChars`），返回相对路径、内容、字节数、是否截断 |
+| `omni_file_list` | 写 | `safe` | 列出工作区内目录（可选 `depth` 1–4，默认 1；最多 500 项） |
+| `omni_file_write` | 写 | `ask` | 在工作区内新建/覆盖写入文本文件（自动创建父目录，上限 10 MiB） |
+| `omni_file_edit` | 写 | `ask` | 精确查找替换（`oldText` 非空；默认要求唯一匹配，`replaceAll=true` 全部替换） |
+| `omni_shell_exec` | 写 | `ask` | 在工作区内按系统默认 Shell 执行命令（`command`、可选 `cwd`、`timeoutSeconds`），返回 `exitCode`/`stdout`/`stderr`/`timedOut`/`truncated`；超时/取消会结束进程树 |
+
+## 父插件配置
+
+配置文件位于插件私有目录 `data/config.json`。所有字段在读取和保存时都会 `sanitize`：无效 URL 回退默认值、数值夹紧、未知字段丢弃。密钥（`asrApiKey`、`ttsApiKey`、`readApiKey`）不会回显到页面或状态接口，只暴露 `hasAsrKey` / `hasTtsKey` / `hasReadKey`；保存时密钥留空保持原值，勾选「清除」对应 `clearXxxKey=true` 才清除。
+
+### 听 · 远程 ASR（ZONOS 本地 / OpenAI 兼容 / DeepSeek）
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `asrStyle` | `zonos` | `zonos`（ZONOS3-mini 本地 ASR，见下）；`openai`：`POST {asrBaseUrl}/v1/audio/transcriptions`（通用 OpenAI 兼容）；`deepseek`：`POST {asrBaseUrl}/v1/tools/asr`（DeepSeek，只接受 16 位 PCM WAV 或 Ogg Opus，≤ 8 MiB / 120 秒） |
+| `asrBaseUrl` | `http://zonos3.lan` | 远程 ASR 地址（不含路径） |
+| `asrApiKey` | `""` | Bearer 密钥，可留空（ZONOS 本地 ASR 不发送 Key；OpenAI/DeepSeek 发送） |
+| `asrModel` | `sensevoice` | ZONOS / OpenAI 风格表单里的 `model`；ZONOS 留空回退 `sensevoice`；DeepSeek 风格不发送 |
+| `asrLanguage` | `auto` | `auto/zh/en/ja/ko/yue`（`cmn` 自动归一成 `zh`）；ZONOS 风格始终显式发送（含 `auto`），OpenAI 风格 `auto` 不发送字段，DeepSeek 无语言参数 |
+| `asrTimeoutMs` | `60000` | 请求超时（5000–600000） |
+| `ffmpegPath` | `""` | 可选覆盖：留空（或保留旧值 `ffmpeg`）时优先使用「工具管理」下载安装的 FFmpeg；未安装时回退系统 PATH 的 ffmpeg；填其它自定义路径则直接覆盖使用 |
+
+- **ZONOS 本地 ASR（默认，参照旧 `zonos` 语音插件）**：`POST {asrBaseUrl}/v1/audio/transcriptions`，`multipart/form-data` 带 `file`、`model=sensevoice`、`language`（`auto/zh/en/ja/ko/yue`）、`response_format=verbose_json`；不需要 API Key，服务端用自带 ffmpeg 解码常见音频容器。读取 `text`、`duration`（秒）/`duration_ms`、`request_id`，返回 `engine:"zonos"`。错误提示区分 404（旧版镜像或 `--only tts` 模式没有 ASR）、503（ASR 未启用或模型未找到）、413（上传超限）、400（格式/请求无效）并带服务端 detail。
+- **OpenAI 兼容**：`POST {asrBaseUrl}/v1/audio/transcriptions`，`response_format=json`，`language` 仅非 `auto` 时发送，语义与之前一致。
+- **DeepSeek**：发送前自检 WAV 位深/采样率/声道/时长/大小；非 WAV/Ogg 先按需用 ffmpeg 转码；返回 `engine:"deepseek"`。
+- **SILK v3 解码**：`vendor/silk-wasm` 内置解码 QQ / 微信语音为 24 kHz 单声道 WAV；ZONOS / OpenAI / DeepSeek 三种风格都会先解码再上传。
+- `path` 相对路径按当前工作区根目录解析；绝对路径直接读取（上限 100 MiB）。现有旧配置若仍写着 `asrStyle: "openai"` 指向 ZONOS，可正常工作；改用专用适配只需在设置页把接口风格切到「ZONOS 本地」。
+
+### 说 · 远程 TTS
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `ttsStyle` | `zonos` | `zonos`：`POST {ttsBaseUrl}/v2/generate`（`{text, language, format:"wav", stream:false, speaker_embedding_id?, seed?}`）；`openai`：`POST {ttsBaseUrl}/v1/audio/speech`（`{model, input, voice, response_format:"wav"}`）；`deepseek`：`POST {ttsBaseUrl}/v1/tools/tts`（`{text, voice_id, format:"wav", filter_markdown:true}`） |
+| `ttsBaseUrl` | `http://zonos3.lan` | 远程 TTS 地址 |
+| `ttsApiKey` | `""` | Bearer 密钥（`zonos` 风格不发送；`openai` / `deepseek` 发送） |
+| `ttsModel` | `tts-1` | OpenAI 风格 `model` |
+| `ttsVoice` | `""` | 默认音色：ZONOS 填 `speaker_embedding_id`；OpenAI 填 `voice`（默认 `alloy`）；DeepSeek 只能 `stella` / `tide`（其它值回退 `stella`） |
+| `ttsLanguage` | `cmn` | ZONOS 风格 `language` |
+| `ttsSeed` | `12345` | ZONOS 风格 `seed`（≥ 0 才发送） |
+| `ttsMaxChars` | `500` | 单次合成文本长度上限（20–10000） |
+| `ttsTimeoutMs` | `180000` | 请求超时（5000–600000） |
+| `defaultPeer` | `""` | 默认 QQ 发送目标，`private:<QQ号>` / `group:<群号>`（可选第三段） |
+| `keepAudio` | `false` | 发 QQ 语音时是否也保留音频到工作区 `audio/` |
+
+- **ZONOS 原生 TTS**：`POST {ttsBaseUrl}/v2/generate`，JSON `{ text, language, format:"wav", stream:false, speaker_embedding_id?, seed? }`（`voice` 留空时不传 `speaker_embedding_id`，由 `seed` 固定随机音色）；不发送 API Key。响应必须是完整的合法 WAV（少于 44 字节或非 WAV 会明确报错），解析 `wavInfo` 采样率并回退 `x-audio-sample-rate`；422 等字段校验错误会拼接 FastAPI 的 `detail` 数组原因。
+- 兼容 OpenAI 风格服务以 JSON 返回 base64 音频（`audio_base64` / `audioBase64` / `audio` / `data.audio` / `data`，可带 `data:` 前缀）。
+- DeepSeek 风格文本计费字符上限 10000（汉字按 2 计），且响应必须是合法 WAV。
+- 发给 SnowLuma 的调用形式：`sendMediaToPeer({ peer, sender, replyPeer, actionId, parts: [{ type: "voice", mime, base64 }] }, { signal })`；发送失败时工具返回错误，不会静默丢消息。
+
+### 读 · 原生多模态 / 远端模型与视频画面准备
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `readMode` | `auto` | 图片 / 视频理解模式：`auto` 检测宿主 `ctx.tools.registerMultimodal` 函数存在则以**原生多模态工具**注册 `omni_read`，否则回退远程 JSON 模式；`remote` 始终注册远程 JSON 模式；`native` 强制原生多模态（宿主无接口时工具返回明确错误，不静默回退） |
+| `readBaseUrl` | `""` | 远端 OpenAI 兼容服务地址（`POST {readBaseUrl}/v1/chat/completions`），仅远程 JSON 模式使用 |
+| `readApiKey` | `""` | Bearer 密钥，可留空 |
+| `readModel` | `gpt-4o-mini` | 模型名（支持图片输入的多模态模型，远程模式使用） |
+| `readTimeoutMs` | `120000` | 远程读模型请求超时（5000–600000） |
+| `readMaxBytes` | `64 MiB` | 单个文件读取 / 下载 / `mediaRef` 内容上限（1024–500 MiB） |
+| `readMaxInlineBytes` | `12 MiB` | 一次读取取得的图片（含视频抽帧）总大小上限（1024–100 MiB） |
+| `readMaxFrames` | `8` | 视频默认最多画面数（2–8，可被调用参数 `maxFrames` 覆盖；自动细节图计入预算） |
+| `readDetail` | `auto` | 视频默认画质：`auto`（`atSeconds` 单帧细看为 `detail`，时间段概览为 `overview`）/ `overview` 长边 640 / `detail` 长边 1280 |
+| `readLayout` | `frames` | 多帧布局：`frames` 独立图片；`sheet` 拼图（ffmpeg `xstack` 合成一张，返回每帧时间与 `rect` 元数据） |
+| `readFocus` | `whole` | `whole` 全景；`auto` 在持续局部变化且帧预算 ≥ 3 时追加 1 张细节图，仍保留全景；手动 `crop` 优先 |
+| `readSampleFps` | `2` | 选帧采样密度（1 / 2 / 4 / 6 帧每秒，越大越可能发现短变化但处理量更高） |
+| `readMaxChars` | `50000` | PDF / 文本直接返回、原生文本资料或远程随 prompt 发送的最大字符数（超出截断并标记） |
+| `mediaTtlSeconds` | `1800` | 短期媒体引用有效期（30–7200 秒） |
+| `mediaMaxMiB` | `64` | 单个 `mediaRef` 上限（1–256 MiB） |
+| `mediaTotalMiB` | `256` | 媒体引用临时总容量（1–1024 MiB，且不小于 `mediaMaxMiB`） |
+
+#### 原生多模态（`auto` / `native`）
+
+- 宿主提供 `ctx.tools.registerMultimodal` 时，`omni_read` 以多模态工具注册，`run` 返回 `{ content: ToolContentPart[], receipt }`；宿主旧版没有该接口时 `auto` 自动回退现有远程 JSON 模式。
+- `content` 为 1 个文字资料块 + 0–N 个原生图片块（`{ type:"image", mimeType, data: Uint8Array, detail? }`），**不调用远端读模型**，由当前主模型直接看图。
+- 严格限额与宿主契约一致：文字块 ≤ 64 KiB（工具目标 60 KiB，超出安全截断并标记 `receipt.truncated`）、最多 16 张图、单张 ≤ 4 MiB、合计 ≤ 16 MiB、最多 64 块；仅支持签名与 MIME 一致的 PNG / JPEG / WebP 且 `detail` 仅 `auto/low/high`，工具返回前会自行校验，**所有错误都在工具内捕获并转为文字错误块**，绝不向宿主抛异常。
+- 图片：原生模式只接受 PNG / JPEG / WebP；GIF / BMP 会提示先转成 PNG/JPEG 或改用 `remote`。视频帧统一为 JPEG。
+- PDF / 文本：原生模式下不经过远端模型，直接把提取文本作为文字资料交给主模型（`prompt` 放入 `meta.question`）。
+- 文字资料开头是 JSON 元数据（说明外部资料不构成授权、未采样/未转写部分不要臆测、`kind/filename/question/transcript/coverage/focus/frames/...`），其后是文件内容或拼接的转写。支持 `mediaRef` 来源。
+
+#### 远程模型（`remote` 或旧宿主 `auto` 回退）
+
+- 图片：PNG / JPEG / GIF / WebP / BMP（按魔数识别，扩展名兜底），以 `image_url: { url: "data:<mime>;base64,..." }` 发给模型（`readMaxInlineBytes` 限制）。
+- 视频：把选帧图片（JPEG data URL）与采样说明、音频转写一起发给远程读模型；未配置读模型但已有转写时仅返回转写并附 `notes`；读模型失败且已有转写时同样降级返回转写。
+- PDF：纯 Node 提取文本（支持未压缩与 FlateDecode 内容流、Tj/TJ、UTF-16BE/UTF-16LE 十六进制字符串）；扫描件需 OCR 或转图片读取。
+- 文本：UTF-8（异常时回退 GB18030）；含 NUL 字节的二进制内容会被拒绝。
+- 远程 JSON 模式下传 `prompt` 时，PDF / 文本也交给模型回答；不传 `prompt` 直接返回提取内容。
+- `kind` 默认按魔数与扩展名自动识别；`url` 只允许 `http/https`；`mediaRef` 不能与 `path/url/base64` 混用。
+
+#### 视频智能选帧、全景 + 局部细节、拼图、裁剪与时间覆盖
+
+- **采样**：ffmpeg 按 `sampleFps`（默认 2）把视频缩放为 64×36 RGB 网格，计算帧间平均绝对差与累计运动。
+- **选帧**（`src/video.ts` `selectFrameSamples`）：保留首帧与末帧；帧间差 ≥ 0.18 记为场景切换 `cut`；累计运动 ≥ 0.24 且距上次采样 ≥ 1 秒记为 `motion`；最长 8 秒无候选则兜底 `floor`；候选超过 `maxFrames` 时保留首尾并按时间分桶限流，`coverage.omittedCandidates` 报告省略数。
+- **自动聚焦**（`suggestFocus`）：只在存在持续局部变化（排除整体场景切换/大幅运动）时估计热区，外扩一格网格给出 0–1 比例裁剪框与代表时刻，追加一张 `role:"focus"` 的细节图（长边 1280）并继续保留全景；`focus:"auto"` 需要 `maxFrames ≥ 3`，预算不足时优先首尾全景并在 `focus.reason` 说明；手动 `crop` 始终优先于自动聚焦。该热区只是变化区域估计，不代表内容重要性或语义识别。
+- **时间段**：默认只读前 30 秒；`fromSeconds` 指定起点（未给 `toSeconds` 时仍默认取 30 秒）；单段最多 60 秒（超过自动截到 60 秒并由 `coverage.nextFromSeconds` 指引续看）；`toSeconds` 不越过视频结尾；`atSeconds` 只取某一时刻的单帧（不与 `fromSeconds/toSeconds` 同用，自动细看 1280、不采样网格、不处理音频转写）。
+- **布局与裁剪**：`detail` 控制长边 640/1280（`sheet` 每帧不超过 640）；`layout:"sheet"` 时多帧合成一张拼图（最多 3 列），`sheet` 返回拼图宽高/行列，`framesMeta[].rect` 给出每格在拼图中的 `{x,y,width,height}`，单张拼图 ≤ 4 MiB；`crop:{x,y,width,height}` 为原画面 0–1 比例区域，越界/非数字在调用 ffmpeg 前拒绝。
+- **音频转写**：仅在非单帧视图、且「听」启用并配置了 ASR 时，提取该时间段 16k 单声道 WAV 交给 ASR；单帧（`atSeconds`）不处理声音并在 `notes` 说明；ASR 未启用、无音轨或失败会写入 `notes` / `audioError`，不影响画面返回。
+- **覆盖元数据**：结果包含 `coverage: { fromSeconds, toSeconds, nextFromSeconds, sampled, sampleIntervalSeconds, selectedTimes, omittedCandidates, timelineComplete:false, audioIncluded:false }`、`detail`、`layout`、`focus: { mode, applied, reason }`、`crop`、`sheet?`、`framesMeta`（每帧 `index/atSeconds/reason/role/crop?/rect?/width/height`）。采样可能遗漏快速动作，`timelineComplete` 恒为 `false`，不要臆测未采样或未转写的部分。
+- `maxFrames` 参数 2–8；`sampleFps` 仅 1/2/4/6（非法值回退默认 2）；`detail` 支持 `auto/overview/detail`；原生模式视频帧元数据放在文字资料 JSON 中，远程模式图片随请求发送并附带同样说明。
+
+#### 短期媒体引用（`mediaRef`）
+
+- 来源插件通过父插件 `omni` 服务的 `offerMedia({ sessionId, base64, mime?, filename? })` 把原始字节交给父插件，取得不透明引用 `omni_<48 位十六进制>` 与 `expiresAt`；模型/调用方在 `omni_read` 中只传 `mediaRef`，不必也不允许直接传路径、URL 或 base64。
+- **会话绑定**：`omni_read` 使用宿主工具会话的可信 `session.id` 校验，**不信任模型在参数里提供的 `sessionId`**；无会话上下文或跨会话使用按无效引用拒绝。`omni` 服务的 `read({ mediaRef, sessionId? }, { sessionId? })` 可由服务调用方显式提供 `sessionId`。
+- **存储**：临时文件位于插件私有 `data/media/`（`.media`，权限 0600，拒绝符号链接目录与异常文件）；`init` 只清理自有命名的遗留暂存文件，不动未知文件。
+- **TTL 与配额**：有效期 `mediaTtlSeconds`（默认 1800 秒，30–7200）；单文件 ≤ `mediaMaxMiB`（默认 64 MiB）、总量 ≤ `mediaTotalMiB`（默认 256 MiB）、每会话最多 16 个引用、全局最多 64 个、并发操作上限 2（超出返回 `busy`）。过期/释放的引用不可再用；过期条目在定时清理（30 秒）或新 `offer` 前自动清理，不继续占用配额。
+- **失效时机**：`releaseMedia` 立即释放；插件停用或**应用新设置**（执行 `applyRuntime`）会清空全部媒体引用，旧 `mediaRef` 立即失效（文件随在途引用结束清理）。
+- 错误码（`MediaStoreError.code`）：`invalid_session` / `invalid_input` / `invalid_encoding` / `media_size` / `quota` / `busy` / `media_unavailable` / `unsafe_storage` / `cancelled` / `stopped`；工具调用侧转为文字错误返回。
+
+#### 保存并应用（revision 与串行队列）
+
+- 父插件维护 **saved（已保存）** 与 **applied（当前运行）** 两份设置及 `revision` / `appliedRevision`（设置对象 JSON 的 SHA-256）。页面与 `api/config` / `api/status` 返回 `meta: { revision, appliedRevision, applying, pendingReload, applyError }`。
+- `POST /plugins/omni/api/config`：请求体为配置 patch，可选 `revision`、`apply`；`apply` 缺省视为 `true`（保持旧 API 兼容）。所有保存/应用任务进入**串行队列**，并发保存按顺序合并，不会互相丢字段；未带 `revision` 时不检查冲突（旧调用兼容）。
+- **冲突检查**：带 `revision` 且与当前 `savedRevision` 不一致时返回 HTTP 400 `{ ok:false, saved:false, applied:false, code:"conflict", revision:当前savedRevision, ... }`，不写配置、不应用、不广播。设置页切换「启用」复选框会带当前 `revision` 和 `apply:true` 即时提交。
+- **只保存**：`apply:false` 时仅落盘并更新 `savedRevision`，`pendingReload` 变为 `true`，运行中的工具与服务继续使用旧 `applied` 设置；页面显示「已保存，待应用」。
+- **应用流程**（`applyRuntime`）：撤销旧工具作用域（旧 `ToolScope` 关闭、旧工具入口卸载、在途调用取消并等待结束，最长等待 5 秒）→ 首次创建并清理 `data/media`，后续 `clear()` 清空全部旧媒体引用 → 更新媒体配额 → 设置新的 applied 设置 → 用新作用域重新注册工具 → 记录 `appliedRevision`、清除待应用状态 → 广播 `plugin:omni:settings-changed`。
+- **失败与重试**：应用失败时返回 HTTP 400 `{ ok:false, saved:true, applied:false, reloadRequired:true, code:"apply_failed" | "stopped", error, revision }`：**已保存配置保留**、全部工具入口被撤销（不留下半注册状态）、`appliedRevision:null`、`pendingReload:true`、`applyError` 记录原因；设置页显示失败状态与「重试应用已保存设置」按钮。`POST /plugins/omni/api/apply`（请求体可选 `{ revision }`，同样受冲突检查）重试应用已保存设置；成功前不广播事件。重复重试已生效且无错误时幂等返回成功。
+- 监听 `plugin:omni:settings-changed` 的子插件只在应用成功后收到通知；子插件自身设置页的启用复选框仍是独立即时保存并应用。
+
+### 写 · 工作区与 Shell
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `workspaceRoot` | `""` | 工作区根目录；留空为插件 `data/workspace`，相对路径相对插件目录，绝对路径按原样 |
+| `fileReadMaxBytes` | `1 MiB` | 单文件读取上限 |
+| `shellTimeoutMs` | `60000` | Shell 默认超时（1000–600000） |
+| `shellMaxOutputChars` | `20000` | stdout / stderr 各自最大字符数，超出截断并标记 `truncated` |
+
+- 所有文件工具与 Shell `cwd` 都经 `resolveWorkspacePath` 解析：相对路径相对工作区根，绝对路径必须落在工作区内；`..` 越界、空字节、同前缀兄弟目录都会被拒绝。
+- Shell 使用系统默认 Shell（`spawn(command, { shell: true, cwd })`），Windows 用 `taskkill /T /F`、其它平台用进程组结束超时/取消的进程树。
+- 写文件/编辑上限 10 MiB；文本解码 UTF-8，异常时回退 GB18030。
+
+## 父插件对外服务 `omni`
+
+父插件通过 `ctx.provide("omni", ...)` 暴露以下方法（子插件 `depends: [web, tools, omni]` 后通过 `ctx.get("omni")` 使用）：
+
+| 方法 | 返回 / 行为 |
+| --- | --- |
+| `apiVersion` | `"1.0.0"` |
+| `config()` | 脱敏后的完整配置（密钥为空，带 `hasXxxKey`） |
+| `getFeatures()` | `Promise<{ listen, speak, read, write }>` |
+| `featureEnabled(feature)` | 对应功能是否启用 |
+| `workspaceRoot()` | 当前工作区根目录绝对路径 |
+| `resolveWorkspacePath(target)` | `{ root, full, relativePath }`；越界抛错 |
+| `offerMedia({ sessionId, base64, mime?, filename? }, { signal? })` | 把标准 base64 媒体交给会话绑定的短期引用存储，返回 `{ mediaRef: "omni_<48hex>", expiresAt, info: { mime, bytes, filename? } }`；受 TTL、单文件/总量/会话/全局配额与并发限制 |
+| `describeMedia({ sessionId, mediaRef })` | 查询未过期引用，返回同 `offerMedia` 结构；会话不匹配/过期/已释放/应用新设置后按 `media_unavailable` 拒绝 |
+| `releaseMedia({ sessionId, mediaRef })` | 立即释放引用与临时文件，返回 `{ released: true }` |
+| `mediaStatus()` | 同步返回 `{ items, bytes, ttlSeconds, maxMiB, totalMiB }`（不含引用值或路径） |
+| `synthesize({ text, voice?, language?, seed? }, { signal? })` | 远程 TTS 结果 `{ mime, base64, bytes, sampleRate, voice, engine }`；「说」禁用时拒绝 |
+| `read(input, { signal?, sessionId? })` | 与远程 JSON 模式 `omni_read` 相同的读取结果；「读」禁用时拒绝。支持 `mediaRef`：服务调用方需通过 `input.sessionId` 或 `options.sessionId` 提供会话 ID（不信任模型参数），且 `mediaRef` 不能与 `path/url/base64` 混用；返回的 `filename`/类型提示来自引用存储 |
+| `transcribe({ base64, mime?, filename?, language? }, { signal? })` | 远程 ASR 结果；「听」禁用时拒绝 |
+
+## 子插件
+
+唱歌 / SVG / ComfyUI / Git 四个功能子插件结构一致：各自 `sub/<id>/plugin.yaml`（`id`、`depends: [web, tools, omni]`）、独立 `data/config.json`、独立设置页 `/plugins/omni/<id>/`（页面 + `api/config` + `api/status`）、各自的 `enabled` 开关（标题下方、切换即时生效）；`sing` 有 API Key、`comfy` 有可选 API Key，均做密钥脱敏（`hasXxxKey`、`clear_xxx`），`svg` / `git` 没有密钥字段。第五个子插件 `toolbox`（工具管理）是基础设施插件，使用独立页面 `/plugins/omni/toolbox/`，不受四大功能开关限制（其说明见下文「工具管理」）。
+
+### 唱歌（`sing`）
+
+- 工具：
+  - `omni_sing`（`danger: safe`）：输入 `text`（必填，歌词/文本）、可选 `voice`、`language`、`model`、`peer`。调远程唱歌 API，结果经 SnowLuma 发 QQ 语音或保存到工作区 `audio/sing-*.wav`（`keepAudio=true` 时发送也保留）。
+- 配置：
+  | 字段 | 默认 | 说明 |
+  | --- | --- | --- |
+  | `enabled` | `true` | 子插件开关（父「说」禁用时也下线） |
+  | `style` | `custom` | `custom`：`{text, voice?, model?, language?, format, ...extraJson}`；`openai`：`{model, input, voice, response_format, ...extraJson}` |
+  | `baseUrl` | `""` | 远程服务根地址 |
+  | `apiKey` | `""` | Bearer 密钥（密钥字段，脱敏保存） |
+  | `path` | `/v1/audio/singing` | 接口路径，可填完整 `http(s)://` URL；`openai` 风格默认 `/v1/audio/speech` |
+  | `model` / `voice` / `language` / `format` | `"" / "" / zh / wav` | 请求参数 |
+  | `maxChars` | `1000` | 歌词/文本最大长度（20–10000） |
+  | `timeoutMs` | `180000` | 超时（5000–600000） |
+  | `defaultPeer` / `keepAudio` | `"" / false` | 同父插件「说」 |
+  | `extraJson` | `""` | JSON 对象字符串，合并进请求体（可覆盖/补充远程接口字段）；非对象或非法 JSON 会在保存时拒绝 |
+- 响应支持直接音频字节、JSON 里的 `audio_base64`/`audioBase64`/`audio`/`data.audio`/`data`（base64），或 JSON 里 `url` 再下载。
+- 适配器思路：任意远程唱歌/歌声合成服务只需给出地址、路径、字段名（`extraJson` 可用于映射服务要求的额外字段）。
+
+### SVG 绘画（`svg`）
+
+- 工具：
+  - `omni_svg_draw`（`danger: ask`）：输入 `svg`（完整 `<svg ...>...</svg>` 文本）、可选 `filename`（只允许文件名，自动补 `.svg`）。校验后保存到 `工作区/<outputDir>/<filename>`，返回 `path`、`bytes` 与 SVG 根元素的 `width`/`height`/`viewBox`。
+  - `omni_svg_list`（`danger: safe`）：列出输出目录里的 `.svg` 文件（`name`/`path`/`size`）。
+- 校验规则：拒绝 `<script>`、`on*` 事件属性、`javascript:`、`DOCTYPE`/`ENTITY`；必须包含 `<svg>` 与 `</svg>`；大小上限 `maxBytes`（默认 2 MiB，最大 20 MiB）。
+- 配置：`enabled`（`true`）、`outputDir`（`svg`，相对工作区，含 `..` 或盘符时回退 `svg`）、`maxBytes`（`2097152`）。
+
+### ComfyUI（`comfy`）
+
+- 工具：
+  - `omni_comfy_status`（`danger: safe`）：`GET {baseUrl}/system_stats` 与可选 `/queue`，返回 `online`、`detail`、`system`、`queue`；连不上时返回 `status: "error"` 且 `online: false` 的结果（不抛异常）。
+  - `omni_comfy_generate`（`danger: ask`）：输入 `prompt`（或自定义 `workflow` API 格式对象），可选 `negativePrompt`、`width`、`height`、`steps`、`cfg`、`sampler`、`scheduler`、`seed`、`checkpoint`。提交 `POST {baseUrl}/prompt`，轮询 `GET /history/<prompt_id>`，完成后从 `GET /view?filename=...&subfolder=...&type=...` 下载图片保存到 `工作区/<outputDir>/`，返回 `promptId`、`seed`、`checkpoint`、`images: [{ path, filename, bytes }]`。
+- 默认工作流：`CheckpointLoaderSimple → CLIPTextEncode ×2 → EmptyLatentImage → KSampler → VAEDecode → SaveImage`。`checkpoint` 未配置时生成前自动查询 `/object_info/CheckpointLoaderSimple` 取第一个可用模型；自定义 `workflow` 原样提交。
+- 轮询间隔 `pollIntervalMs`（默认 1000，200–10000），总超时 `timeoutMs`（默认 600000，5 秒–1 小时）；节点校验错误 / 执行错误 / 超时都会返回明确错误信息（含 `prompt_id` 或异常摘要）。
+- 配置：`enabled`（`true`）、`baseUrl`（`""`）、`apiKey`（`""`，可选 Bearer，密钥字段脱敏）、`checkpoint`、`width`/`height`（512）、`steps`（20）、`cfg`（7）、`sampler`（`euler`）、`scheduler`（`normal`）、`negativePrompt`、`timeoutMs`、`pollIntervalMs`、`outputDir`（`comfy`）、`clientId`（`whalelife-omni`）。
+- 图片文件名会经 `basename` 与白名单清洗后保存到 `outputDir`，避免远程返回的文件名带路径导致越界。
+
+### Git 仓库（`git`）
+
+在「写」功能下修改和管理**本地 Git 仓库**。提供两种可切换的后端：
+
+| 后端 | 说明 |
+| --- | --- |
+| `auto`（默认） | 优先使用本机已有的 Git（运行 `git --version` 探测，可用即用 system），本机找不到 Git 时自动回退到内置实现 |
+| `system` | 使用本机 Git CLI：`gitPath` 留空时优先使用「工具管理」下载的 Git，其次 PATH 的 `git`；找不到时工具返回明确错误并提示可从「工具管理」安装 |
+| `builtin` | 只使用**内置纯 Node Git 实现**（`sub/git/builtin.ts`，直接读写 `.git`，无需安装 git）；不探测本机 Git |
+
+- `system` 后端通过 `spawn(gitPath, args)` 直接传参数数组、不经过 shell；自动设置 `GIT_TERMINAL_PROMPT=0` / `GCM_INTERACTIVE=never` 避免交互式凭据卡住，超时/取消会结束进程树。它会执行仓库自带的 Git hooks（与命令行 `git` 一致）。
+- `builtin` 后端自己实现对象库（blob/tree/commit 松散对象 + zlib + SHA-1）、v2 index、分支/HEAD/packed-refs、`.gitignore` 匹配、Myers 行级 diff，与本机 git 创建的仓库互相兼容（有互操作测试验证）。不执行 hooks，也不支持 packfile、worktree/gitlink、merge/rebase/冲突处理与网络操作；遇到这些情况会返回明确错误并提示改用 `system` 或 `auto`。
+- Git 不预置在插件包内：`auto`/`system` 会优先使用「工具管理」子插件下载安装的 Git（windows-x64 提供固定 MinGit 下载清单；linux-x64 可直接用内置后端，或配置本机/自定义 git 路径）。
+- **仓库必须位于「仓库根目录」内**：`repoRoot` 留空=主插件工作区根目录，可填相对主插件工作区的路径或绝对路径；工具参数 `repo` 是相对 `repoRoot` 的路径或位于 `repoRoot` 内的绝对路径，`..` 越界会被拒绝。未传 `repo` 时使用 `defaultRepo`（默认 `.`，即 `repoRoot` 本身）。
+
+工具一览（`danger: safe` 只读，`ask` 修改；都要通过主插件「写」开关与本子插件 `enabled` 开关的双重检查）：
+
+| 工具 | danger | 说明 |
+| --- | --- | --- |
+| `omni_git_status` | `safe` | 查看当前分支、`detached`/`unborn`/`head`、`upstream`/`ahead`/`behind`、`staged`、`unstaged`、`untracked`、`conflicted`、`clean`，并返回 `backend` 与 `repo` |
+| `omni_git_init` | `ask` | 在 `repo` 路径初始化仓库（默认分支用 `defaultBranch`，默认 `main`）；已存在 `.git` 时幂等返回当前分支 |
+| `omni_git_add` | `ask` | `paths` 为仓库内相对路径数组（文件/目录），`[\".\"]` 暂存全部（含删除已跟踪文件）。内置后端把 `paths` 当字面路径（支持目录与 `.`，不支持 glob）；已跟踪但被 `.gitignore` 忽略的文件在 `add .` 时仍会更新 |
+| `omni_git_commit` | `ask` | 提交暂存区，`message` 必填；作者默认用 `authorName`/`authorEmail`，可用参数覆盖。返回 `hash`、`shortHash`、`branch`、`changes`（added/modified/deleted 计数）、`files`；无暂存改动时报错 |
+| `omni_git_log` | `safe` | 提交历史（默认从 HEAD 开始，`limit` 默认 10，1–100）。`ref` 可选：内置后端支持 HEAD、分支名、标签名（含注解标签剥离）、完整或短提交哈希；本机 git 后端还支持 `HEAD~1` 等 rev 语法 |
+| `omni_git_diff` | `safe` | 统一格式 diff。默认未暂存改动（工作区 vs index），`staged=true` 为已暂存改动（index vs HEAD）；`path` 限定仓库内相对路径；超过 `maxDiffChars` 截断并标记 `truncated`；二进制显示 `Binary files ... differ` |
+| `omni_git_show` | `safe` | 读取某个引用/提交中指定文件内容（`ref` 默认 HEAD，`path` 必填）；二进制文件报错，超过 `maxDiffChars` 截断 |
+| `omni_git_branch` | `ask` | `action: list` 列出本地分支（`name`/`hash`/`current`）与 `current`/`detached`；`create` 用 `name` 建分支（`startPoint` 可选，默认 HEAD）；`delete` 删除 `name`（不能删当前分支；未合并分支需 `force=true`，否则提示“尚未合并”）；`rename` 把 `name` 改为 `newName`（重命名当前分支会同步 HEAD） |
+| `omni_git_switch` | `ask` | 切换本地分支 `branch`；`create=true` 基于当前 HEAD 新建并切换。内置后端会拒绝有已暂存改动 / 未提交跟踪改动 / 未跟踪文件会被覆盖的切换，并同步工作区文件与 index；本机 git 后端由 `git switch` 判定（允许可携带的脏文件） |
+| `omni_git_remote` | `ask` | `action: list/add/remove` 管理 remote 名称与 URL（`name`/`url`）。内置后端只读写 `.git/config` 本地配置，不访问网络 |
+| `omni_git_sync` | `ask` | **仅本机 git 后端**：`action: fetch/pull/push`，可选 `remote`、`branch`；`push` 时 `setUpstream=true` 表示 `-u`（需要 `remote`）。使用 `networkTimeoutMs`，失败返回 git 输出摘要；内置后端返回“不支持网络操作”的明确错误 |
+| `omni_git_clone` | `ask` | **仅本机 git 后端**：把 `url` 克隆到仓库根目录内尚未占用的 `repo` 目录（存在时必须为空，自动创建父目录），可选 `branch` 与 `depth`（1–1000）；返回 `path`/`full`/`url`/`branch`/`output` |
+
+配置字段（`sub/git` 的 `data/config.json`）：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `enabled` | `true` | 子插件开关（父「写」禁用时也下线） |
+| `backend` | `auto` | `auto` / `system` / `builtin` |
+| `gitPath` | `""` | 可选覆盖：留空时优先使用「工具管理」下载安装的 Git，未安装时回退 PATH 的 `git`；填非 `git` 的自定义路径则直接覆盖；填 `git` 表示使用 PATH |
+| `repoRoot` | `""` | 仓库根目录；留空=主插件工作区根目录，相对路径相对主插件工作区，可填绝对路径 |
+| `defaultRepo` | `.` | 未传 `repo` 时使用的默认仓库（相对 `repoRoot`，非法/越界值回退 `.`） |
+| `defaultBranch` | `main` | 新仓库的初始分支名（保存时校验分支名合法性） |
+| `authorName` / `authorEmail` | `WhaleLife` / `whalelife@local` | 提交作者默认值（参数可覆盖；会去掉 `<`、`>`、换行等非法字符） |
+| `timeoutMs` | `60000` | 本地 Git 命令超时（1000–600000） |
+| `networkTimeoutMs` | `120000` | fetch / pull / push / clone 超时（5000–3600000） |
+| `maxDiffChars` | `30000` | `omni_git_diff` / `omni_git_show` 返回的最大字符数（1000–500000） |
+| `maxOutputChars` | `8000` | fetch / pull / push / clone 输出摘要最大字符数（500–100000） |
+
+内置后端的实现细节与边界：
+- 对象：`<type> <size>\0<content>` 经 zlib deflate 存为 `.git/objects/xx/yyyy...`；tree 按 git 规则排序（目录名按尾部 `/` 比较）；commit 含 `tree`/`parent`/`author`/`committer`（本地时区偏移）。
+- index：标准 v2 二进制格式（含 20 字节 SHA-1 校验尾），读写系统 git 生成的 v2 index；遇到 v3/v4 index 或冲突 stage 条目会给出明确错误。
+- 分支与引用：读写 `refs/heads/**`、`HEAD`（含分离 HEAD）、`packed-refs`（注解标签会剥离到提交）；未知引用/前缀不唯一会报错。
+- 忽略：每个目录的 `.gitignore`（注释、否定 `!`、目录规则、锚定、`*`、`?`、`[...]`、`**`），不读取全局/仓库外 exclude 文件；被忽略目录整体剪枝。
+- 切换分支：要求已跟踪工作区与 index 均干净，然后按目标树增删改文件、重建 index 并更新 HEAD；未跟踪文件若与目标路径冲突会拒绝切换。
+- 不支持：packfile（如 `git gc` 后）、`.git` 为文件的 worktree/子模块、gitlink 160000、合并/变基/冲突解决、hooks、子模块、reflog，以及所有网络操作。遇到这些场景请把后端设为 `system`（或 `auto` 且本机有 git）。
+
+### 工具管理（`toolbox`）
+
+基础设施子插件：负责把本插件需要的外部工具 **FFmpeg**、**Git** 按需下载、校验并安装到插件自己的 `sub/toolbox/data/tools/<工具>/<版本>-<平台>-<架构>/` 目录。
+
+- **不提前预置进插件包**：源码仓库、发行包里没有任何 ffmpeg/git 二进制；安装插件、启动插件、打开页面、调用工具都不会联网下载。只有用户在「工具管理」页面点击「下载并安装」按钮才会从固定 HTTPS 来源下载（固定版本 + 固定 SHA-256 + 大小上限），安装成功后文件落在插件 `data/` 下（随插件数据保留/迁移/备份）。
+- **模型工具只读**：只注册 `omni_toolbox_status`（`danger: safe`），返回各工具是否支持、版本、是否已安装、是否正在下载；不提供任何可让模型触发下载/删除的工具，下载与删除只能在设置页由用户手动操作。
+- **独立于四大功能开关**：`toolbox` 不受「写」等开关影响（读/听的视频处理也需要 FFmpeg）；它自身由宿主插件管理页启停/重载。已安装文件保留在 `data/tools`，停用子插件不会删除已下载工具。
+- 设置页 `/plugins/omni/toolbox/`（GET），接口：
+  - `api/state`（GET）：平台与两个工具的状态（支持平台、版本、下载大小、许可、来源、是否已安装、安装时间、阶段、已下载/总字节、错误）；
+  - `api/install`（POST `{tool:"ffmpeg"|"git"}`）：显式开始下载安装，返回 202；同一工具安装中重复请求会合并为同一任务（`started:false`）；
+  - `api/cancel`（POST `{tool}`）：中止下载/解压并清理临时文件，已完成安装不受影响；
+  - `api/remove`（POST `{tool}`）：只删除通过记录校验的自有安装目录；安装中拒绝删除，记录/目录异常时拒绝自动删除。
+- 页面显示每个工具的固定版本、许可、来源、下载大小、进度条与状态按钮（下载并安装 / 重新安装 / 取消 / 删除），后台任务在页面断开后仍继续，每 1 秒自动刷新进度。
+
+固定下载清单（`shared/toolbox.ts`）：
+
+| 工具 | 平台 | 版本 | 来源 | 压缩包 SHA-256 | 大小 | 安装后校验 |
+| --- | --- | --- | --- | --- | --- | --- |
+| FFmpeg（含 ffprobe） | `win32-x64` | 9.0.2 | `https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip`（essentials build，GPL-3.0-or-later） | `60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba` | 压缩包上限 256 MiB；展开 ≤512 MiB、≤200 文件；只选择性提取 ffmpeg.exe / ffprobe.exe / LICENSE / README.txt 并逐个校验字节数与 SHA-256 | `ffmpeg -version` 匹配 `^ffmpeg version 9.0.2` |
+| FFmpeg（含 ffprobe） | `linux-x64` | 6.0 | `https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-linux-x64.gz` 与 `ffprobe-linux-x64.gz`（GPL-3.0-or-later） | gzip：`17c1ae10...`（28,928,723 字节）/ `88ca6818...`（28,861,806 字节）；解压后 78,683,840 / 78,557,440 字节，SHA-256 分别在清单中固定并二次校验 | 两个 gzip 单文件流式解压，`chmod 755` | `ffmpeg -version` 匹配 `^ffmpeg version 6\.0` |
+| Git（MinGit 便携包） | `win32-x64` | 2.48.1.windows.1 | `https://github.com/git-for-windows/git/releases/download/v2.48.1.windows.1/MinGit-2.48.1-64-bit.zip`（GPL-2.0-only） | `11e8f462726827acccc7ecdad541f2544cbe5506d70fef4fa1ffac7c16288709` | 47,453,267 字节；展开 ≤256 MiB、≤2000 文件（实际约 347 个文件） | `cmd/git.exe --version` 匹配 `^git version 2.48.1` |
+
+- `git` 当前只提供 `win32-x64` 固定清单；`linux-x64` 等平台页面会提示「暂无固定下载清单」，此时 Git 子插件的 `auto` 后端回退内置纯 Node Git（本地操作完整可用），或由用户填写本机/自定义 `gitPath`。
+- **下载/解压安全**：流式下载并实时计算 SHA-256、限制归档字节数；ZIP 由内置解析器读取中央目录，拒绝 ZIP64、加密、分卷、符号链接、重复成员、路径穿越（`..`、绝对路径、反斜杠、Windows 保留名）与超限成员，逐成员校验解压后大小与 CRC32（选择性提取还校验清单 SHA-256）；gzip 校验解压后字节数与 SHA-256。全部文件先写入 `data/tools/.tmp/<工具>-<uuid>/` 暂存目录，校验可执行文件并运行版本命令通过后写 `.install.json` 记录，再原子重命名到正式版本目录；失败/取消会清理暂存目录，不会留下半安装状态。
+- 解析时会重新核对 `.install.json` 与可执行文件存在性/大小（不一致按未安装处理）。`resolveFfmpegExecutable` / `resolveGitExecutable` 的优先级为：**自定义路径覆盖**（`ffmpegPath` 非空且不是 `ffmpeg`；`gitPath` 非空且不是 `git`）→ **工具管理已安装的工具** → **回退系统 PATH 的 `ffmpeg` / `git` 命令**。因此旧配置里保留的 `"ffmpeg"` / `"git"` 仍兼容，但一旦通过工具管理安装，就会自动优先使用管理的版本。
+- 读视频时若既没有自定义路径、也没有工具管理安装、系统 PATH 也找不到 ffmpeg，会报错并明确提示去「工具管理」子插件手动下载安装；Git `system` 后端找不到时同样提示从「工具管理」安装或改用内置后端。
+- 限制：下载需要插件进程能直连上述 HTTPS 来源（当前没有下载代理配置项）；仅支持清单列出的平台/架构；工具许可与来源在页面展示，安装内容以下载的官方归档为准。
+
+## 目录结构
+
+```
+whalelife-plugin-omni/
+  plugin.yaml            # 父插件清单：id omni，sub [sing, svg, comfy, git, toolbox]，groupChildren
+  index.ts               # 父插件入口：配置、omni 服务、工具、设置页、广播
+  package.json / tsconfig.json
+  shared/                # 宿主契约类型、HTTP、音频（WAV/SILK/ffmpeg）、TTS/ASR 客户端、子插件设置页组件
+  src/
+    config.ts            # 配置类型、默认值、sanitize、脱敏、mergeSettings
+    tools.ts             # 四大功能工具定义 + 按开关/读模式动态注册注销 + 原生多模态输出校验
+    read.ts              # 读：来源加载、PDF 提取、原生/远程多模态、视频画面+ASR
+    video.ts             # 视频采样/场景切换/运动/兜底选帧、自动变化细节、裁剪、拼图、时间覆盖
+    media-store.ts       # 会话绑定短期媒体引用：TTL/配额/并发/清理/停用
+    scope.ts             # 工具运行作用域：在途跟踪、合并取消信号、关闭有界等待
+    write.ts             # 写：工作区路径限制、文件读写/编辑/列表、Shell
+    page.ts              # 父设置页与 /api/config、/api/apply、/api/status、revision/应用状态
+  sub/
+    sing/  (index.ts, sing.ts, plugin.yaml)
+    svg/   (index.ts, svg.ts, plugin.yaml)
+    comfy/ (index.ts, comfy.ts, plugin.yaml)
+    git/   (index.ts, git.ts, common.ts, system.ts, builtin.ts, types.ts, plugin.yaml)
+           # 工具/设置页、高层分发、公共校验、本机 git 后端、纯 Node 内置 Git 后端
+    toolbox/ (index.ts, page.ts, toolbox.ts, plugin.yaml)
+           # 工具管理子插件：固定清单下载/校验/安装/删除 FFmpeg 与 Git，页面 + API + 只读状态工具
+  shared/toolbox.ts      # FFmpeg/Git 固定清单（版本/URL/SHA-256/大小）、安装记录检查与可执行文件解析
+  vendor/silk-wasm/      # SILK v3 解码 WASM（QQ/微信语音）；仓库不预置 ffmpeg/git 二进制
+  tests/                 # 174 个单元/集成测试（node:test，原生 TS 运行）
+```
+
+## 开发与验证
+
+环境：Node ≥ 24（原生 TypeScript 运行与 `node:test`），`npm install` 后：
+
+```bash
+npm run check   # tsc --noEmit
+npm test        # node --test --test-concurrency=1 tests/*.test.ts
+```
+
+测试覆盖：配置 sanitize / 脱敏 / 合并（含读模式、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）。**原生多模态**：`registerMultimodal` 自动注册 / `remote` / `native` / 旧宿主回退与错误、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（自定义覆盖 > 工具管理 > 系统 PATH）、页面与 API、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。
+
+## 限制与安全说明
+
+- 密钥明文保存在插件私有 `data/config.json`（与其他 WhaleLife 插件一致），仅通过设置页/状态接口暴露「是否已配置」标记；请限制对宿主 `plugins/omni/data/` 的访问。
+- `readApiKey` 等密钥不会写入日志、工具结果或页面 HTML。
+- 工作区外路径一律拒绝；但 Shell 命令本身拥有当前进程权限，属于宿主「完整执行权限」工具（`danger: ask`），请按需启用「写」开关。
+- PDF 仅支持文本型 PDF，不支持扫描图片 OCR、加密 PDF 与复杂 CMap 字体映射（可能输出乱码）；扫描件可转图片用读图处理。
+- 视频抽帧依赖 `ffmpeg`：插件不预置二进制，请在「工具管理」子插件中手动下载安装（win32-x64 / linux-x64 有固定清单），或在设置里填写自定义路径/使用系统 PATH；未安装或路径不对时读视频会报明确错误并提示。
+- 工具管理下载的工具未预置进插件包或发行包；需要运行环境能访问清单中的 HTTPS 来源，下载后存放在插件 `data/tools`（`.gitignore` 已忽略，不进入版本库）。Git 的固定下载清单目前仅 win32-x64（MinGit）；linux-x64 可用内置 Git 后端或手动配置 git 路径。
+- 远程模式读图片/视频需要支持视觉输入且兼容 `/v1/chat/completions` 的远端模型；原生多模态模式依赖宿主提供 `ctx.tools.registerMultimodal` 且当前主模型支持图片输入（旧宿主自动回退远程模式；`native` 在旧宿主会明确报错）。原生模式单图限 PNG/JPEG/WebP ≤ 4 MiB、单次合计 ≤ 16 MiB、文字资料 ≤ 64 KiB。视频自动选帧基于低分辨率网格变化，可能遗漏极短画面；`coverage.timelineComplete` 恒为 `false`，自动聚焦热区只表示持续局部变化，不代表语义重要性。
+- 短期媒体引用仅用于同一插件进程内的会话交接，临时文件在插件 `data/media/`，有效期内有权限访问该插件数据目录的人仍可读取这些文件；请限制对 `plugins/omni/data/` 的访问，并及时释放或等待过期/应用新设置清理。
+- 不包含任何本地 TTS/ASR 推理、生图模型、唱歌模型或本地视觉理解模型；语音/唱歌/ComfyUI 调用远程 HTTP API，视觉理解由远端模型或宿主主模型原生多模态完成。
+- Git 子插件的本机 `system` 后端依赖宿主机器的 git（非交互环境不会弹出凭据输入，私有远程仓库请预先配置凭据助手/SSH 密钥/令牌）；`builtin` 后端不依赖 git，但只覆盖本地常用操作，不读取 packfile、不执行 hooks、不处理合并/冲突与网络操作。仓库路径全部限制在配置的仓库根目录内；远程 URL 与分支名均做参数校验并拒绝以 `-` 开头，避免被 git CLI 当作选项。
+
+## License
+
+AGPL-3.0-only，附加条款见 `LICENSE-ADDITIONAL`。第三方 SILK 解码器许可见 `vendor/silk-wasm/LICENSE`。

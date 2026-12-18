@@ -1,0 +1,6 @@
+id: toolbox
+name: 工具管理
+description: 听说读写插件的工具管理子插件：按固定清单下载、校验与管理 FFmpeg、Git 到插件自己的 data/tools 目录（不预置进插件包）；「读/听」的视频处理与 Git 子插件优先使用这里安装的工具。
+version: 0.1.0
+apiVersion: "1.0.0"
+depends: [web, tools]

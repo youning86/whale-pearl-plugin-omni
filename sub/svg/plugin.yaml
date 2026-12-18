@@ -1,0 +1,6 @@
+id: svg
+name: SVG 绘画
+description: 听说读写插件的 SVG 绘画子插件：校验模型生成的 SVG 并保存到工作区；主插件禁用「写」时自动隐藏工具。
+version: 0.1.0
+apiVersion: "1.0.0"
+depends: [web, tools, omni]

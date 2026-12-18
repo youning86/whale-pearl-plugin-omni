@@ -1,0 +1,6 @@
+id: sing
+name: 唱歌
+description: 听说读写插件的唱歌子插件：调用远程唱歌/歌声合成 API，可经 SnowLuma 作为 QQ 语音发出；主插件禁用「说」时自动隐藏。
+version: 0.1.0
+apiVersion: "1.0.0"
+depends: [web, tools, omni]

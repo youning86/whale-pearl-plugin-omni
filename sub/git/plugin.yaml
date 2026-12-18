@@ -1,0 +1,6 @@
+id: git
+name: Git 仓库
+description: 听说读写插件的 Git 子插件：在「写」功能下修改和管理本地 Git 仓库（status/init/add/commit/log/diff/show/branch/switch/remote/sync/clone），可使用本机 git 或内置纯 Node Git 实现；主插件禁用「写」时自动隐藏工具。
+version: 0.1.0
+apiVersion: "1.0.0"
+depends: [web, tools, omni]
