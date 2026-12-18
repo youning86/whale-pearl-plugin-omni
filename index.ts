@@ -387,7 +387,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
 
   ctx.logger.info("听说读写插件已启动", {
     features: featureFlags(settings),
-    readMode: savedSettings.readMode,
+    readUseMainModel: savedSettings.readUseMainModel,
     tts: settings.ttsStyle,
     asr: settings.asrStyle,
     workspaceRoot: currentWorkspace(settings),

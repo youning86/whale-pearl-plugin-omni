@@ -130,10 +130,10 @@ test("mergeSettings：非对象 patch 不破坏当前设置", () => {
   assert.equal(next.workspaceRoot, "/data/ws");
 });
 
-test("sanitize：读模式、视频画面准备、媒体配额新字段默认值与边界", () => {
+test("sanitize：主模型读图复选框、视频画面准备、媒体配额新字段默认值与边界", () => {
   assert.deepEqual(
     {
-      readMode: DEFAULTS.readMode,
+      readUseMainModel: DEFAULTS.readUseMainModel,
       readDetail: DEFAULTS.readDetail,
       readLayout: DEFAULTS.readLayout,
       readFocus: DEFAULTS.readFocus,
@@ -147,7 +147,7 @@ test("sanitize：读模式、视频画面准备、媒体配额新字段默认值
       ffmpegPath: DEFAULTS.ffmpegPath,
     },
     {
-      readMode: "auto",
+      readUseMainModel: true,
       readDetail: "auto",
       readLayout: "frames",
       readFocus: "whole",
@@ -162,7 +162,7 @@ test("sanitize：读模式、视频画面准备、媒体配额新字段默认值
     },
   );
   const fallback = sanitize({
-    readMode: "local",
+    readUseMainModel: "false",
     readDetail: "ultra",
     readLayout: "grid",
     readFocus: "face",
@@ -172,7 +172,7 @@ test("sanitize：读模式、视频画面准备、媒体配额新字段默认值
     mediaMaxMiB: 0,
     mediaTotalMiB: 999999,
   });
-  assert.equal(fallback.readMode, "auto");
+  assert.equal(fallback.readUseMainModel, true, "非布尔复选框值回退默认 true");
   assert.equal(fallback.readDetail, "auto");
   assert.equal(fallback.readLayout, "frames");
   assert.equal(fallback.readFocus, "whole");
@@ -182,7 +182,7 @@ test("sanitize：读模式、视频画面准备、媒体配额新字段默认值
   assert.equal(fallback.mediaMaxMiB, 1);
   assert.equal(fallback.mediaTotalMiB, 1024);
   const clamped = sanitize({
-    readMode: "native",
+    readUseMainModel: false,
     readDetail: "detail",
     readLayout: "sheet",
     readFocus: "auto",
@@ -193,7 +193,7 @@ test("sanitize：读模式、视频画面准备、媒体配额新字段默认值
     mediaMaxMiB: 256,
     mediaTotalMiB: 10,
   });
-  assert.equal(clamped.readMode, "native");
+  assert.equal(clamped.readUseMainModel, false);
   assert.equal(clamped.readDetail, "detail");
   assert.equal(clamped.readLayout, "sheet");
   assert.equal(clamped.readFocus, "auto");

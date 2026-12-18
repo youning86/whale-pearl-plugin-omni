@@ -45,8 +45,8 @@ export type Settings = {
   defaultPeer: string;
   keepAudio: boolean;
 
-  // 读：图片 / 视频理解模式与画面准备
-  readMode: "auto" | "remote" | "native";
+  // 读：是否优先用主模型读图（复选框由用户决定）与画面准备
+  readUseMainModel: boolean;
   readDetail: "auto" | "overview" | "detail";
   readLayout: "frames" | "sheet";
   readFocus: "whole" | "auto";
@@ -101,7 +101,7 @@ export const DEFAULTS: Settings = {
   defaultPeer: "",
   keepAudio: false,
 
-  readMode: "auto",
+  readUseMainModel: true,
   readDetail: "auto",
   readLayout: "frames",
   readFocus: "whole",
@@ -166,7 +166,7 @@ export function sanitize(raw: unknown): Settings {
     defaultPeer: /^(private|group):\d{1,20}(:\d{1,20})?$/.test(peer) ? peer : "",
     keepAudio: bool(source.keepAudio, DEFAULTS.keepAudio),
 
-    readMode: oneOf(source.readMode, ["auto", "remote", "native"] as const, DEFAULTS.readMode),
+    readUseMainModel: bool(source.readUseMainModel, DEFAULTS.readUseMainModel),
     readDetail: oneOf(source.readDetail, ["auto", "overview", "detail"] as const, DEFAULTS.readDetail),
     readLayout: oneOf(source.readLayout, ["frames", "sheet"] as const, DEFAULTS.readLayout),
     readFocus: oneOf(source.readFocus, ["whole", "auto"] as const, DEFAULTS.readFocus),

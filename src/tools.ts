@@ -176,8 +176,9 @@ export function registerOmniTools(
     }
     disposers.clear();
   };
+  // 复选框由用户决定是否优先用主模型读图；勾选且宿主提供 registerMultimodal 时走原生多模态，否则回退远端模型。
   const nativeModeActive = (settings: Settings): boolean =>
-    deps.nativeReadAvailable() && (settings.readMode === "auto" || settings.readMode === "native");
+    settings.readUseMainModel === true && deps.nativeReadAvailable();
 
   const listToolsForFeature = (feature: FeatureKey): ToolDefinitionLike[] => {
     if (feature === "listen") {
@@ -295,7 +296,7 @@ export function registerOmniTools(
         return [{
           name: "omni_read",
           description:
-            "读（原生多模态模式）：读取图片、视频、PDF 或文本，并把原生图片块/文本资料直接交给当前主模型（不调用远端读模型）。来源可用 mediaRef（来源插件经 omni 服务提供的会话绑定短期引用）或 path/url/base64。图片支持 PNG/JPEG/WebP（单张 ≤4 MiB）；视频由 ffmpeg 智能选帧（场景切换/运动/兜底）、默认取前 30 秒（单段 ≤60 秒，可续看）、支持 atSeconds 单帧、detail 画质、layout 拼图/独立帧、crop 0–1 裁剪、focus=auto 追加局部变化细节，并在「听」可用时转写该时间段音频；PDF 提取文本、文本直接读取。未提供/未转写/未覆盖的画面或音频不要臆测。",
+            "读（主模型原生多模态模式：设置已勾选「优先用主模型读图」且宿主支持 registerMultimodal）：读取图片、视频、PDF 或文本，并把原生图片块/文本资料直接交给当前主模型（不调用远端读模型）。来源可用 mediaRef（来源插件经 omni 服务提供的会话绑定短期引用）或 path/url/base64。读图支持 PNG/JPEG/WebP（单张 ≤4 MiB）；视频一律先用 ffmpeg 抽帧成 JPEG 再按图片读取（场景切换/运动/兜底选帧）、默认取前 30 秒（单段 ≤60 秒，可续看）、支持 atSeconds 单帧、detail 画质、layout 拼图/独立帧、crop 0–1 裁剪、focus=auto 追加局部变化细节，并在「听」可用时转写该时间段音频；PDF 提取文本、文本直接读取。未提供/未转写/未覆盖的画面或音频不要臆测。",
           schema: READ_TOOL_SCHEMA,
           danger: "safe",
           async run(args: any, session?: ToolSession) {
@@ -373,16 +374,13 @@ export function registerOmniTools(
       return [{
         name: "omni_read",
         description:
-          "读（远程模型 JSON 模式）：读取并理解图片、视频、PDF 或文本，返回 JSON 文本。可用 mediaRef（来源插件经 omni 服务提供的会话绑定短期引用）或 path/url/base64；图片/视频交给配置的远程多模态模型；视频由 ffmpeg 智能选帧（场景切换/运动/兜底）、默认前 30 秒（单段 ≤60 秒，可续看）、支持 atSeconds 单帧、detail 画质、layout 拼图/独立帧、crop 裁剪、focus=auto 自动变化细节，并在 ASR 可用时转写该时间段音频；PDF 提取文本，传 prompt 时交给读模型回答；文本可直接返回或按 prompt 处理。",
+          "读（远端模型 JSON 模式：未勾选「优先用主模型读图」，或宿主不支持原生多模态时的回退）：读取并理解图片、视频、PDF 或文本，返回 JSON 文本。可用 mediaRef（来源插件经 omni 服务提供的会话绑定短期引用）或 path/url/base64；读图交给配置的远端多模态模型；视频一律先由 ffmpeg 抽帧成 JPEG，再按图片交给远端模型（场景切换/运动/兜底选帧、默认前 30 秒、单段 ≤60 秒可续看、atSeconds 单帧、detail 画质、layout 拼图/独立帧、crop 裁剪、focus=auto 自动变化细节），并在 ASR 可用时转写该时间段音频；PDF 提取文本，传 prompt 时交给读模型回答；文本可直接返回或按 prompt 处理。",
         schema: READ_TOOL_SCHEMA,
         danger: "safe",
         async run(args: any, session?: ToolSession) {
           try {
             const settings = deps.settings();
             if (!settings.readEnabled) return errorResult("「读」功能已禁用");
-            if (settings.readMode === "native" && !deps.nativeReadAvailable()) {
-              return errorResult("当前宿主不支持原生多模态工具注册（registerMultimodal）；请将「读」理解模式改为 auto 或 remote，并在设置中配置远端多模态模型");
-            }
             const signal = session?.signal ?? ctx.signal;
             const result = await deps.read(args ?? {}, signal, session?.id, false);
             return okResult({
@@ -544,13 +542,14 @@ export function registerOmniTools(
         const warnings: string[] = [];
         const nativeSupported = deps.nativeReadAvailable();
         const native = nativeModeActive(current);
-        const toolMode = native ? "native" : (current.readMode === "native" && !nativeSupported ? "unavailable" : "remote");
+        const toolMode = native ? "native" : "remote";
         if (current.listenEnabled && !current.asrBaseUrl) warnings.push("听：未配置 ASR 地址");
         if (current.speakEnabled && !current.ttsBaseUrl) warnings.push("说：未配置 TTS 地址");
         if (current.readEnabled) {
-          if (current.readMode === "native" && !nativeSupported) {
-            warnings.push("读：当前宿主不支持原生多模态工具注册（registerMultimodal），请将理解模式改为 auto 或 remote 并配置远端读模型");
-          } else if (!native) {
+          if (current.readUseMainModel && !nativeSupported) {
+            warnings.push("读：已勾选优先用主模型读图，但当前宿主不支持原生多模态工具注册（registerMultimodal），已回退远端读模型");
+          }
+          if (!native) {
             if (!current.readBaseUrl) warnings.push("读：未配置远端多模态模型地址（图片/视频/带 prompt 的 PDF 文本无法理解）");
             if (!current.readModel) warnings.push("读：未配置模型名称");
           }
@@ -581,7 +580,7 @@ export function registerOmniTools(
             baseUrl: current.readBaseUrl || "(未配置)",
             model: current.readModel,
             hasKey: Boolean(current.readApiKey),
-            readMode: current.readMode,
+            useMainModel: current.readUseMainModel,
             toolMode,
             nativeSupported,
             detail: current.readDetail,

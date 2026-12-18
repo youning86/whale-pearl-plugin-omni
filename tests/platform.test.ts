@@ -34,7 +34,7 @@ function parseNativeError(result: any): string {
   return parsed.error;
 }
 
-test("原生多模态：auto 自动通过 registerMultimodal 注册，工具字段/页面/状态完整", async () => {
+test("原生多模态：勾选「优先用主模型读图」且宿主支持时通过 registerMultimodal 注册，工具字段/页面/状态完整", async () => {
   const h = makeCtx({ configs: { "config.json": { ...DEFAULTS } }, multimodal: true });
   await apply(h.ctx);
   assert.equal(h.multimodalCalls.includes("omni_read"), true);
@@ -52,9 +52,10 @@ test("原生多模态：auto 自动通过 registerMultimodal 注册，工具字�
   assert.equal(tool.schema.additionalProperties, false);
 
   const status = await h.tools.get("omni_status").run({});
-  assert.equal(status.read.readMode, "auto");
+  assert.equal(status.read.useMainModel, true);
   assert.equal(status.read.toolMode, "native");
   assert.equal(status.read.nativeSupported, true);
+  assert.equal("readMode" in status.read, false);
   assert.equal(status.read.detail, "auto");
   assert.equal(status.read.layout, "frames");
   assert.equal(status.read.focus, "whole");
@@ -64,14 +65,17 @@ test("原生多模态：auto 自动通过 registerMultimodal 注册，工具字�
   assert.equal(status.warnings, undefined, "原生模式不依赖远端读模型配置，不应提示缺少读模型地址");
 
   const page = await callHandler(h.pages.get("/plugins/omni/")!.handler);
-  for (const id of ["readMode", "readDetail", "readLayout", "readFocus", "readSampleFps", "mediaTtlSeconds", "mediaMaxMiB", "mediaTotalMiB", "retryBtn", "applyState"]) {
+  for (const id of ["readUseMainModel", "readDetail", "readLayout", "readFocus", "readSampleFps", "mediaTtlSeconds", "mediaMaxMiB", "mediaTotalMiB", "retryBtn", "applyState"]) {
     assert.ok(page.body.includes(`id="${id}"`), `设置页应包含 ${id}`);
   }
+  assert.equal(page.body.includes('id="readMode"'), false, "原理解模式下拉框已由主模型读图复选框取代");
+  assert.match(page.body, /<input id="readUseMainModel" type="checkbox" checked>/);
+  assert.match(page.body, /优先用主模型读图/);
+  assert.match(page.body, /视频一律先由 ffmpeg 抽帧成 JPEG 再按读图路径处理/);
   assert.match(page.body, /保存并应用/);
   assert.match(page.body, /重试应用已保存设置/);
   assert.match(page.body, /api\/apply/);
   assert.match(page.body, /applyError/);
-  assert.match(page.body, /<option value="auto" selected>auto（宿主支持原生多模态时/);
   assert.match(page.body, /<option value="frames" selected>frames/);
   assert.match(page.body, /<option value="whole" selected>whole/);
   assert.match(page.body, /<option value="2" selected>2<\/option>/);
@@ -79,67 +83,74 @@ test("原生多模态：auto 自动通过 registerMultimodal 注册，工具字�
   await h.dispose();
 });
 
-test("读理解模式：remote 固定 JSON 注册、切换即时生效；无 registerMultimodal 的旧宿主 native 明确报错、auto 回退", async () => {
+test("主模型读图复选框：取消勾选始终走远端 JSON；勾选且宿主支持走原生；旧宿主自动回退远端模型", async () => {
   const dir = await mkdtemp(join(tmpdir(), "omni-mode-"));
   try {
+    // 新宿主支持 registerMultimodal：复选框决定是否使用主模型能力
     const h = makeCtx({
-      configs: { "config.json": { ...DEFAULTS, readMode: "remote", workspaceRoot: dir } },
+      configs: { "config.json": { ...DEFAULTS, readUseMainModel: false, workspaceRoot: dir } },
       multimodal: true,
     });
     await apply(h.ctx);
-    assert.equal(h.multimodalCalls.length, 0, "remote 模式不使用原生多模态注册");
-    assert.equal((await h.tools.get("omni_status").run({})).read.toolMode, "remote");
+    assert.equal(h.multimodalCalls.length, 0, "取消勾选时不使用原生多模态注册");
+    let status = await h.tools.get("omni_status").run({});
+    assert.equal(status.read.useMainModel, false);
+    assert.equal(status.read.nativeSupported, true);
+    assert.equal(status.read.toolMode, "remote");
+    assert.ok(status.warnings?.some((line: string) => line.includes("未配置远端多模态模型地址")));
     let tool = h.tools.get("omni_read");
-    assert.match(tool.description, /远程模型 JSON 模式/);
+    assert.match(tool.description, /远端模型 JSON 模式/);
     const textResult = await tool.run({ base64: Buffer.from("hello").toString("base64"), kind: "text" });
     assert.equal(textResult.status, "ok");
     assert.equal(textResult.text, "hello");
     assert.equal("content" in textResult, false);
 
-    // 切到 auto：重新注册为原生多模态
-    let res = await callHandler(h.apis.get("/plugins/omni/api/config"), { readMode: "auto" });
+    // 勾选：重新注册为原生多模态，图片直接交主模型（即使远端模型未配置也能读取）
+    let res = await callHandler(h.apis.get("/plugins/omni/api/config"), { readUseMainModel: true });
     assert.equal(res.status, 200);
     assert.equal(res.json().applied, true);
     assert.ok(h.multimodalCalls.length >= 1);
     assert.match(h.tools.get("omni_read").description, /原生多模态模式/);
-    assert.equal((await h.tools.get("omni_status").run({})).read.toolMode, "native");
-
-    // 切到 native：宿主支持，同样以原生多模态注册
-    const callsBefore = h.multimodalCalls.length;
-    res = await callHandler(h.apis.get("/plugins/omni/api/config"), { readMode: "native" });
-    assert.equal(res.status, 200);
-    assert.ok(h.multimodalCalls.length > callsBefore);
-    assert.match(h.tools.get("omni_read").description, /原生多模态模式/);
+    status = await h.tools.get("omni_status").run({});
+    assert.equal(status.read.useMainModel, true);
+    assert.equal(status.read.toolMode, "native");
+    assert.equal(status.warnings, undefined, "原生多模态可用时不提示缺少远端读模型配置");
     const nativeResult = await h.tools.get("omni_read").run({ base64: PNG.toString("base64"), kind: "image" });
     assert.equal(nativeResult.receipt.outcome, "ok");
     assert.equal(nativeResult.content[1].mimeType, "image/png");
+
+    // 再取消勾选：恢复远端 JSON 工具，读图走远端模型（未配置时明确报错，不再使用主模型图片块）
+    res = await callHandler(h.apis.get("/plugins/omni/api/config"), { readUseMainModel: false });
+    assert.equal(res.status, 200);
+    tool = h.tools.get("omni_read");
+    assert.match(tool.description, /远端模型 JSON 模式/);
+    status = await h.tools.get("omni_status").run({});
+    assert.equal(status.read.useMainModel, false);
+    assert.equal(status.read.toolMode, "remote");
+    const remoteImage = await tool.run({ base64: PNG.toString("base64"), kind: "image" });
+    assert.equal(remoteImage.status, "error");
+    assert.match(remoteImage.error, /未配置读模型/);
+    assert.equal("content" in remoteImage, false);
     await h.dispose();
 
-    // 旧宿主（没有 registerMultimodal）
-    const h2 = makeCtx({ configs: { "config.json": { ...DEFAULTS, readMode: "native", workspaceRoot: dir } } });
+    // 旧宿主（没有 registerMultimodal）：复选框即使勾选也自动回退远端 JSON，不报「不支持」错误
+    const h2 = makeCtx({ configs: { "config.json": { ...DEFAULTS, readUseMainModel: true, workspaceRoot: dir } } });
     await apply(h2.ctx);
     assert.equal(typeof (h2.ctx.tools as any).registerMultimodal, "undefined");
     assert.equal(h2.multimodalCalls.length, 0);
     const status2 = await h2.tools.get("omni_status").run({});
-    assert.equal(status2.read.readMode, "native");
+    assert.equal(status2.read.useMainModel, true);
     assert.equal(status2.read.nativeSupported, false);
-    assert.equal(status2.read.toolMode, "unavailable");
-    assert.ok(status2.warnings.some((line: string) => line.includes("registerMultimodal")));
-    assert.match(h2.tools.get("omni_read").description, /远程模型 JSON 模式/);
-    const errorResult = await h2.tools.get("omni_read").run({ base64: Buffer.from("hello").toString("base64"), kind: "text" });
-    assert.equal(errorResult.status, "error");
-    assert.match(errorResult.error, /不支持原生多模态工具注册|registerMultimodal/);
-    assert.equal(errorResult.content, undefined, "native 不可用时不假装成功或调用远端模型");
-
-    // auto 在旧宿主回退远程 JSON 模式（文本仍可直接读取）
-    res = await callHandler(h2.apis.get("/plugins/omni/api/config"), { readMode: "auto" });
-    assert.equal(res.status, 200);
-    const fallbackStatus = await h2.tools.get("omni_status").run({});
-    assert.equal(fallbackStatus.read.toolMode, "remote");
-    assert.equal(fallbackStatus.read.nativeSupported, false);
-    const fallback = await h2.tools.get("omni_read").run({ base64: Buffer.from("hello").toString("base64"), kind: "text" });
-    assert.equal(fallback.status, "ok");
-    assert.equal(fallback.text, "hello");
+    assert.equal(status2.read.toolMode, "remote");
+    assert.ok(status2.warnings.some((line: string) => line.includes("registerMultimodal") && line.includes("回退")));
+    assert.ok(status2.warnings.some((line: string) => line.includes("未配置远端多模态模型地址")));
+    assert.match(h2.tools.get("omni_read").description, /远端模型 JSON 模式/);
+    const text2 = await h2.tools.get("omni_read").run({ base64: Buffer.from("hello").toString("base64"), kind: "text" });
+    assert.equal(text2.status, "ok");
+    assert.equal(text2.text, "hello");
+    const image2 = await h2.tools.get("omni_read").run({ base64: PNG.toString("base64"), kind: "image" });
+    assert.equal(image2.status, "error");
+    assert.match(image2.error, /未配置读模型/, "旧宿主应回退远端模型，而不是报 registerMultimodal 不支持");
     await h2.dispose();
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -165,7 +176,7 @@ test("原生多模态输出：图片块、PDF/文本资料（不调远端模型�
         "config.json": {
           ...DEFAULTS,
           workspaceRoot: dir,
-          readMode: "auto",
+          readUseMainModel: true,
           readBaseUrl: "http://127.0.0.1:1",
           readModel: "vision-never-called",
           readMaxChars: 100000,
@@ -284,7 +295,7 @@ test("媒体引用：服务 offerMedia/describeMedia/releaseMedia、可信 sessi
   const dir = await mkdtemp(join(tmpdir(), "omni-media-service-"));
   try {
     const h = makeCtx({
-      configs: { "config.json": { ...DEFAULTS, workspaceRoot: dir, readMode: "auto" } },
+      configs: { "config.json": { ...DEFAULTS, workspaceRoot: dir, readUseMainModel: true } },
       multimodal: true,
     });
     await apply(h.ctx);
@@ -443,7 +454,7 @@ test("保存并应用：revision 冲突、串行保存不丢字段、apply:false
   assert.equal(events.length, 3, "两次并发保存各自应用并广播");
 
   // apply:false：只保存不生效；运行中的工具仍使用旧设置，可查询待应用状态
-  res = await callHandler(api, { readMode: "remote", apply: false, revision: rev2 });
+  res = await callHandler(api, { readUseMainModel: false, apply: false, revision: rev2 });
   assert.equal(res.status, 200);
   body = res.json();
   assert.equal(body.ok, true);
@@ -456,9 +467,9 @@ test("保存并应用：revision 冲突、串行保存不丢字段、apply:false
   assert.equal(body.meta.appliedRevision, rev2);
   assert.equal(body.meta.pendingReload, true);
   assert.equal(body.meta.applyError, null);
-  assert.equal(body.config.readMode, "remote");
-  assert.equal((await h.tools.get("omni_status").run({})).read.readMode, "auto", "未应用时运行中的设置仍是旧值");
-  assert.equal(h.configs.get("config.json").readMode, "remote");
+  assert.equal(body.config.readUseMainModel, false);
+  assert.equal((await h.tools.get("omni_status").run({})).read.useMainModel, true, "未应用时运行中的设置仍是旧值");
+  assert.equal(h.configs.get("config.json").readUseMainModel, false);
   assert.equal(events.length, 3, "apply:false 不广播");
 
   // 重试应用：旧 revision 冲突；正确 revision 成功并广播，重复应用幂等
@@ -475,7 +486,7 @@ test("保存并应用：revision 冲突、串行保存不丢字段、apply:false
   assert.equal(body.reloadRequired, false);
   assert.equal(body.meta.pendingReload, false);
   assert.equal(body.meta.appliedRevision, rev3);
-  assert.equal((await h.tools.get("omni_status").run({})).read.readMode, "remote");
+  assert.equal((await h.tools.get("omni_status").run({})).read.useMainModel, false);
   assert.equal(events.length, 4);
   res = await callHandler(applyApi, { revision: rev3 });
   assert.equal(res.status, 200);
@@ -489,7 +500,7 @@ test("应用失败：保留已保存配置与重试入口、撤销全部工具�
   let failNext = false;
   const registerCalls: string[] = [];
   h = makeCtx({
-    configs: { "config.json": { ...DEFAULTS, readMode: "auto" } },
+    configs: { "config.json": { ...DEFAULTS, readUseMainModel: true } },
     multimodal: (tool: any) => {
       if (failNext) {
         failNext = false;

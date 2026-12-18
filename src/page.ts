@@ -59,6 +59,7 @@ const STYLE = [
   "code{font-family:ui-monospace,Consolas,monospace;font-size:12px}",
   ".savebar{position:sticky;bottom:10px;z-index:2;margin-top:16px;padding:10px 14px;border:1px solid color-mix(in srgb,CanvasText 15%,transparent);border-radius:12px;background:Canvas;box-shadow:0 4px 16px color-mix(in srgb,CanvasText 10%,transparent)}",
   ".probe-row{margin-top:6px}.probe-row button{white-space:nowrap}.probe-msg{flex:1 1 260px;margin:0}",
+  ".full{grid-column:1/-1}",
   "@media (max-width:760px){.layout{grid-template-columns:1fr;min-height:0}.tabs{position:static;height:auto;min-height:0;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid color-mix(in srgb,CanvasText 12%,transparent);padding:8px}.tab{width:auto;min-width:132px;padding:10px 12px;gap:8px}.tab-sub{display:none}.content{padding:16px 14px 48px}}",
 ].join("");
 
@@ -158,8 +159,8 @@ ${checkbox("keepAudio", "发送 QQ 语音时也保留一份音频到工作区 au
 <p class="hint">地址可只填 IP:端口 或域名（未写协议默认 http://，HTTPS 请写 https://）。ZONOS 原生风格直连 ZONOS3-mini 的 /v2/generate（format=wav、stream=false），支持 speaker_embedding_id 音色与 seed 固定随机音色，响应会校验为合法 WAV；OpenAI 兼容风格适合任意远程 /v1/audio/speech 服务；DeepSeek 风格使用 /v1/tools/tts。没有 QQ 目标或未接入 SnowLuma 时会把音频保存到工作区并返回路径。子插件「唱歌」也在本分类下，禁用「说」时其工具同步隐藏。</p>`;
 
   const readBody = `<div class="grid">
-<div><label class="field" for="readMode">理解模式（图片 / 视频）</label><select id="readMode">${options(["auto", "remote", "native"], view.readMode, { auto: "auto（宿主支持原生多模态时主模型直接看图，否则远程模型）", remote: "remote（始终调用远端多模态模型）", native: "native（主模型直接接收原生图片块）" })}</select></div>
-${input("readBaseUrl", "读模型服务地址（remote 模式）", view.readBaseUrl, "text", 'placeholder="https://api.openai.com 或 https://你的网关"')}
+<div class="full">${checkbox("readUseMainModel", "优先用主模型读图（主模型/宿主支持原生多模态时，图片与视频抽帧直接交给主模型；取消勾选则始终使用远端读模型）", view.readUseMainModel)}</div>
+${input("readBaseUrl", "读模型服务地址（远端模型）", view.readBaseUrl, "text", 'placeholder="https://api.openai.com 或 https://你的网关"')}
 <div><label class="field" for="readApiKey">读模型 API Key</label><input id="readApiKey" type="password" autocomplete="off" value="" placeholder="${escapeHtml(keyHint(view.hasReadKey))}"><label class="check"><input id="clearReadApiKey" type="checkbox"> 清除已保存的读模型 Key</label></div>
 ${input("readModel", "读模型名称", view.readModel, "text", 'placeholder="gpt-4o-mini / qwen-vl 等"')}
 ${input("readTimeoutMs", "读模型超时（毫秒）", view.readTimeoutMs, "number", 'min="5000" max="600000"')}
@@ -174,7 +175,7 @@ ${input("readMaxChars", "PDF/文本最多返回字符数", view.readMaxChars, "n
 ${input("mediaTtlSeconds", "媒体引用有效期（秒，30–7200）", view.mediaTtlSeconds, "number", 'min="30" max="7200"')}
 ${input("mediaMaxMiB", "单个媒体引用上限（MiB）", view.mediaMaxMiB, "number", 'min="1" max="256"')}
 ${input("mediaTotalMiB", "媒体临时总容量（MiB）", view.mediaTotalMiB, "number", 'min="1" max="1024"')}
-</div><p class="hint">auto/native 模式在主模型支持原生多模态时直接收到图片块（不调用远端读模型），remote 模式把图片/视频帧发给这里配置的 chat/completions 多模态模型；PDF、文本直接返回，remote 模式传 prompt 时交给读模型回答。视频由 ffmpeg 智能选帧（默认前 30 秒、单段最多 60 秒可续看），支持 atSeconds 单帧、detail 画质、layout 拼图、crop 裁剪、focus=auto 局部变化细节；「听」开启且配置 ASR 时转写该时间段音频。媒体引用用于来源插件通过 omni 服务 offerMedia 提供的会话绑定短期 mediaRef（TTL/配额见上），应用新设置后旧引用失效。</p>`;
+</div><p class="hint">读图：勾选「优先用主模型读图」且宿主提供 registerMultimodal 时，图片作为原生图片块直接交给主模型（不调用远端读模型）；取消勾选或宿主不支持时自动回退，把图片发给这里配置的 chat/completions 多模态模型。视频一律先由 ffmpeg 抽帧成 JPEG 再按读图路径处理（默认前 30 秒、单段最多 60 秒可续看，支持 atSeconds 单帧、detail 画质、layout 拼图、crop 裁剪、focus=auto 局部变化细节）；「听」开启且配置 ASR 时转写该时间段音频。PDF、文本直接返回，远端模型模式传 prompt 时交给读模型回答。媒体引用用于来源插件通过 omni 服务 offerMedia 提供的会话绑定短期 mediaRef（TTL/配额见上），应用新设置后旧引用失效。</p>`;
 
   const writeBody = `<div class="grid">
 ${input("workspaceRoot", "工作区根目录", view.workspaceRoot, "text", 'placeholder="留空使用插件 data/workspace；相对路径相对插件目录"')}
@@ -354,11 +355,11 @@ for(const name of TABS){
 syncDots();
 $('form').addEventListener('submit',(e)=>e.preventDefault());
 function collect(){
-  const ids=['asrStyle','asrBaseUrl','asrApiKey','asrModel','asrLanguage','asrTimeoutMs','ffmpegPath','ttsStyle','ttsBaseUrl','ttsApiKey','ttsModel','ttsVoice','ttsLanguage','ttsSeed','ttsMaxChars','ttsTimeoutMs','defaultPeer','readMode','readBaseUrl','readApiKey','readModel','readTimeoutMs','readMaxBytes','readMaxInlineBytes','readDetail','readLayout','readFocus','readSampleFps','readMaxFrames','readMaxChars','mediaTtlSeconds','mediaMaxMiB','mediaTotalMiB','workspaceRoot','fileReadMaxBytes','shellTimeoutMs','shellMaxOutputChars'];
+  const ids=['asrStyle','asrBaseUrl','asrApiKey','asrModel','asrLanguage','asrTimeoutMs','ffmpegPath','ttsStyle','ttsBaseUrl','ttsApiKey','ttsModel','ttsVoice','ttsLanguage','ttsSeed','ttsMaxChars','ttsTimeoutMs','defaultPeer','readBaseUrl','readApiKey','readModel','readTimeoutMs','readMaxBytes','readMaxInlineBytes','readDetail','readLayout','readFocus','readSampleFps','readMaxFrames','readMaxChars','mediaTtlSeconds','mediaMaxMiB','mediaTotalMiB','workspaceRoot','fileReadMaxBytes','shellTimeoutMs','shellMaxOutputChars'];
   const out={};
   for(const id of ids){const el=$(id);if(!el)continue;out[id]=el.type==='number'?Number(el.value):el.value;}
   if(out.readSampleFps!==undefined)out.readSampleFps=Number(out.readSampleFps);
-  for(const id of ['listenEnabled','speakEnabled','readEnabled','writeEnabled','keepAudio','clearAsrApiKey','clearTtsApiKey','clearReadApiKey']){const el=$(id);if(el)out[id]=el.checked;}
+  for(const id of ['listenEnabled','speakEnabled','readEnabled','writeEnabled','readUseMainModel','keepAudio','clearAsrApiKey','clearTtsApiKey','clearReadApiKey']){const el=$(id);if(el)out[id]=el.checked;}
   return out;
 }
 $('saveBtn').onclick=async()=>{

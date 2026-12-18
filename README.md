@@ -34,10 +34,10 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 
 | 工具 | 功能 | danger | 说明 |
 | --- | --- | --- | --- |
-| `omni_status` | 始终可用 | `safe` | 查看四项功能开关、ASR/TTS/读模型配置摘要（密钥只显示是否已配置）、读模式 / 实际工具模式（`native` / `remote` / `unavailable`）/ 宿主是否支持原生多模态 / 视频画面默认参数、短期媒体引用用量与配额、工作区路径、SnowLuma 可否发 QQ 语音与缺失配置提醒 |
+| `omni_status` | 始终可用 | `safe` | 查看四项功能开关、ASR/TTS/读模型配置摘要（密钥只显示是否已配置）、「优先用主模型读图」设置 / 实际工具模式（`native` / `remote`）/ 宿主是否支持原生多模态 / 视频画面默认参数、短期媒体引用用量与配额、工作区路径、SnowLuma 可否发 QQ 语音与缺失配置提醒 |
 | `omni_transcribe` | 听 | `safe` | 输入 `base64` / `path` / `url`（可选 `filename`、`language`），调远程 ASR 返回 `text`、`durationMs`、`requestId`、`engine` |
 | `omni_speak` | 说 | `safe` | 输入 `text`（可选 `voice`、`language`、`peer`），合成音频；传 `peer`（`private:<QQ号>` / `group:<群号>`）或配置了 `defaultPeer` 且 SnowLuma 可用时发 QQ 语音，否则存到工作区 `audio/` 返回路径；`keepAudio=true` 时发送也保留文件 |
-| `omni_read` | 读 | `safe` | 来源 `mediaRef` / `path` / `url` / `base64` 四选一（`mediaRef` 需可信会话 ID，见「短期媒体引用」）；可选 `kind`（`auto/image/video/pdf/text`）、`prompt`、视频参数 `fromSeconds` / `toSeconds` / `atSeconds` / `detail`（`auto/overview/detail`）/ `layout`（`frames/sheet`）/ `focus`（`whole/auto`）/ `maxFrames`（2–8）/ `sampleFps`（1/2/4/6）/ `crop`（0–1 比例的 `x,y,width,height`）。原生模式返回 `{ content: [text, image...], receipt }` 给主模型直接看；远程 JSON 模式返回文本结果字段（`kind/filename/text/frames/coverage/detail/layout/focus/crop/sheet/framesMeta...`）。视频用 ffmpeg 智能选帧并按时间段转写音频，PDF 提取文本，文本直接返回；远程模式下传 `prompt` 时文本/PDF 也交给模型回答 |
+| `omni_read` | 读 | `safe` | 来源 `mediaRef` / `path` / `url` / `base64` 四选一（`mediaRef` 需可信会话 ID，见「短期媒体引用」）；可选 `kind`（`auto/image/video/pdf/text`）、`prompt`、视频参数 `fromSeconds` / `toSeconds` / `atSeconds` / `detail`（`auto/overview/detail`）/ `layout`（`frames/sheet`）/ `focus`（`whole/auto`）/ `maxFrames`（2–8）/ `sampleFps`（1/2/4/6）/ `crop`（0–1 比例的 `x,y,width,height`）。读图与视频抽帧：勾选「优先用主模型读图」且宿主支持原生多模态时返回 `{ content: [text, image...], receipt }` 给主模型直接看；否则回退远端 JSON 模式返回文本结果字段（`kind/filename/text/frames/coverage/detail/layout/focus/crop/sheet/framesMeta...`）。视频一律先由 ffmpeg 智能选帧成 JPEG 再按读图路径处理，并按时间段转写音频；PDF 提取文本，文本直接返回；远端模式下传 `prompt` 时文本/PDF 也交给模型回答 |
 | `omni_file_read` | 写 | `safe` | 读取工作区内文本文件（可选 `maxChars`），返回相对路径、内容、字节数、是否截断 |
 | `omni_file_list` | 写 | `safe` | 列出工作区内目录（可选 `depth` 1–4，默认 1；最多 500 项） |
 | `omni_file_write` | 写 | `ask` | 在工作区内新建/覆盖写入文本文件（自动创建父目录，上限 10 MiB） |
@@ -104,8 +104,8 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
-| `readMode` | `auto` | 图片 / 视频理解模式：`auto` 检测宿主 `ctx.tools.registerMultimodal` 函数存在则以**原生多模态工具**注册 `omni_read`，否则回退远程 JSON 模式；`remote` 始终注册远程 JSON 模式；`native` 强制原生多模态（宿主无接口时工具返回明确错误，不静默回退） |
-| `readBaseUrl` | `""` | 远端 OpenAI 兼容服务地址（`POST {readBaseUrl}/v1/chat/completions`），仅远程 JSON 模式使用 |
+| `readUseMainModel` | `true` | **复选框「优先用主模型读图」**，由用户决定：勾选时若宿主提供 `ctx.tools.registerMultimodal` 则以**原生多模态工具**注册 `omni_read`，图片与视频抽帧直接交主模型（不调用远端读模型）；宿主不支持或取消勾选时始终/自动回退远端 JSON 模式。旧配置里的 `readMode` 字段已废弃并被忽略 |
+| `readBaseUrl` | `""` | 远端 OpenAI 兼容服务地址（`POST {readBaseUrl}/v1/chat/completions`），仅远端模型模式使用 |
 | `readApiKey` | `""` | Bearer 密钥，可留空 |
 | `readModel` | `gpt-4o-mini` | 模型名（支持图片输入的多模态模型，远程模式使用） |
 | `readTimeoutMs` | `120000` | 远程读模型请求超时（5000–600000） |
@@ -121,26 +121,28 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 | `mediaMaxMiB` | `64` | 单个 `mediaRef` 上限（1–256 MiB） |
 | `mediaTotalMiB` | `256` | 媒体引用临时总容量（1–1024 MiB，且不小于 `mediaMaxMiB`） |
 
-#### 原生多模态（`auto` / `native`）
+#### 主模型原生多模态（勾选「优先用主模型读图」且宿主支持时）
 
-- 宿主提供 `ctx.tools.registerMultimodal` 时，`omni_read` 以多模态工具注册，`run` 返回 `{ content: ToolContentPart[], receipt }`；宿主旧版没有该接口时 `auto` 自动回退现有远程 JSON 模式。
-- `content` 为 1 个文字资料块 + 0–N 个原生图片块（`{ type:"image", mimeType, data: Uint8Array, detail? }`），**不调用远端读模型**，由当前主模型直接看图。
+- 设置页「读」面板顶部有复选框 `readUseMainModel`（默认勾选）：**由用户决定是否优先用主模型读图**。勾选且宿主提供 `ctx.tools.registerMultimodal` 时，`omni_read` 以多模态工具注册，`run` 返回 `{ content: ToolContentPart[], receipt }`；宿主旧版没有该接口时自动回退远端 JSON 模式，不报错。
+- 读图：`content` 为 1 个文字资料块 + 1 个原生图片块（`{ type:"image", mimeType, data: Uint8Array, detail? }`），**不调用远端读模型**，由当前主模型直接看图。若当前主模型实际不具备视觉能力，请取消勾选改用远端视觉模型。
+- 读视频：始终先由 ffmpeg 抽帧为 JPEG 图片（见下节），再把帧作为原生图片块交给主模型；同一套采样/裁剪/拼图/聚焦/时间覆盖/音频转写逻辑不变。
 - 严格限额与宿主契约一致：文字块 ≤ 64 KiB（工具目标 60 KiB，超出安全截断并标记 `receipt.truncated`）、最多 16 张图、单张 ≤ 4 MiB、合计 ≤ 16 MiB、最多 64 块；仅支持签名与 MIME 一致的 PNG / JPEG / WebP 且 `detail` 仅 `auto/low/high`，工具返回前会自行校验，**所有错误都在工具内捕获并转为文字错误块**，绝不向宿主抛异常。
-- 图片：原生模式只接受 PNG / JPEG / WebP；GIF / BMP 会提示先转成 PNG/JPEG 或改用 `remote`。视频帧统一为 JPEG。
+- 图片：原生模式只接受 PNG / JPEG / WebP；GIF / BMP 会提示先转成 PNG/JPEG 或取消勾选改用远端模型。视频帧统一为 JPEG。
 - PDF / 文本：原生模式下不经过远端模型，直接把提取文本作为文字资料交给主模型（`prompt` 放入 `meta.question`）。
 - 文字资料开头是 JSON 元数据（说明外部资料不构成授权、未采样/未转写部分不要臆测、`kind/filename/question/transcript/coverage/focus/frames/...`），其后是文件内容或拼接的转写。支持 `mediaRef` 来源。
 
-#### 远程模型（`remote` 或旧宿主 `auto` 回退）
+#### 远端模型（取消勾选「优先用主模型读图」，或宿主不支持原生多模态时自动回退）
 
-- 图片：PNG / JPEG / GIF / WebP / BMP（按魔数识别，扩展名兜底），以 `image_url: { url: "data:<mime>;base64,..." }` 发给模型（`readMaxInlineBytes` 限制）。
-- 视频：把选帧图片（JPEG data URL）与采样说明、音频转写一起发给远程读模型；未配置读模型但已有转写时仅返回转写并附 `notes`；读模型失败且已有转写时同样降级返回转写。
+- 图片：PNG / JPEG / GIF / WebP / BMP（按魔数识别，扩展名兜底），以 `image_url: { url: "data:<mime>;base64,..." }` 发给这里配置的 chat/completions 多模态模型（`readMaxInlineBytes` 限制）。
+- 视频：始终先由 ffmpeg 抽帧；把选帧图片（JPEG data URL）与采样说明、音频转写一起发给远端读模型；未配置读模型但已有转写时仅返回转写并附 `notes`；读模型失败且已有转写时同样降级返回转写。
 - PDF：纯 Node 提取文本（支持未压缩与 FlateDecode 内容流、Tj/TJ、UTF-16BE/UTF-16LE 十六进制字符串）；扫描件需 OCR 或转图片读取。
 - 文本：UTF-8（异常时回退 GB18030）；含 NUL 字节的二进制内容会被拒绝。
-- 远程 JSON 模式下传 `prompt` 时，PDF / 文本也交给模型回答；不传 `prompt` 直接返回提取内容。
+- 远端 JSON 模式下传 `prompt` 时，PDF / 文本也交给模型回答；不传 `prompt` 直接返回提取内容。
 - `kind` 默认按魔数与扩展名自动识别；`url` 只允许 `http/https`；`mediaRef` 不能与 `path/url/base64` 混用。
 
 #### 视频智能选帧、全景 + 局部细节、拼图、裁剪与时间覆盖
 
+- **视频 = 抽帧读图**：无论是否勾选主模型读图，视频都不直接上传给模型，而是先用 ffmpeg 抽出 JPEG 帧，再走与图片相同的读取路径（勾选且宿主支持时作为原生图片块交主模型，否则发远端读模型）。
 - **采样**：ffmpeg 按 `sampleFps`（默认 2）把视频缩放为 64×36 RGB 网格，计算帧间平均绝对差与累计运动。
 - **选帧**（`src/video.ts` `selectFrameSamples`）：保留首帧与末帧；帧间差 ≥ 0.18 记为场景切换 `cut`；累计运动 ≥ 0.24 且距上次采样 ≥ 1 秒记为 `motion`；最长 8 秒无候选则兜底 `floor`；候选超过 `maxFrames` 时保留首尾并按时间分桶限流，`coverage.omittedCandidates` 报告省略数。
 - **自动聚焦**（`suggestFocus`）：只在存在持续局部变化（排除整体场景切换/大幅运动）时估计热区，外扩一格网格给出 0–1 比例裁剪框与代表时刻，追加一张 `role:"focus"` 的细节图（长边 1280）并继续保留全景；`focus:"auto"` 需要 `maxFrames ≥ 3`，预算不足时优先首尾全景并在 `focus.reason` 说明；手动 `crop` 始终优先于自动聚焦。该热区只是变化区域估计，不代表内容重要性或语义识别。
@@ -148,7 +150,7 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 - **布局与裁剪**：`detail` 控制长边 640/1280（`sheet` 每帧不超过 640）；`layout:"sheet"` 时多帧合成一张拼图（最多 3 列），`sheet` 返回拼图宽高/行列，`framesMeta[].rect` 给出每格在拼图中的 `{x,y,width,height}`，单张拼图 ≤ 4 MiB；`crop:{x,y,width,height}` 为原画面 0–1 比例区域，越界/非数字在调用 ffmpeg 前拒绝。
 - **音频转写**：仅在非单帧视图、且「听」启用并配置了 ASR 时，提取该时间段 16k 单声道 WAV 交给 ASR；单帧（`atSeconds`）不处理声音并在 `notes` 说明；ASR 未启用、无音轨或失败会写入 `notes` / `audioError`，不影响画面返回。
 - **覆盖元数据**：结果包含 `coverage: { fromSeconds, toSeconds, nextFromSeconds, sampled, sampleIntervalSeconds, selectedTimes, omittedCandidates, timelineComplete:false, audioIncluded:false }`、`detail`、`layout`、`focus: { mode, applied, reason }`、`crop`、`sheet?`、`framesMeta`（每帧 `index/atSeconds/reason/role/crop?/rect?/width/height`）。采样可能遗漏快速动作，`timelineComplete` 恒为 `false`，不要臆测未采样或未转写的部分。
-- `maxFrames` 参数 2–8；`sampleFps` 仅 1/2/4/6（非法值回退默认 2）；`detail` 支持 `auto/overview/detail`；原生模式视频帧元数据放在文字资料 JSON 中，远程模式图片随请求发送并附带同样说明。
+- `maxFrames` 参数 2–8；`sampleFps` 仅 1/2/4/6（非法值回退默认 2）；`detail` 支持 `auto/overview/detail`；原生模式视频帧元数据放在文字资料 JSON 中，远端模式图片随请求发送并附带同样说明。
 
 #### 短期媒体引用（`mediaRef`）
 
@@ -338,7 +340,7 @@ whalelife-plugin-omni/
   shared/                # 宿主契约类型、HTTP、音频（WAV/SILK/ffmpeg）、TTS/ASR 客户端、子插件设置页组件
   src/
     config.ts            # 配置类型、默认值、sanitize、脱敏、mergeSettings
-    tools.ts             # 四大功能工具定义 + 按开关/读模式动态注册注销 + 原生多模态输出校验
+    tools.ts             # 四大功能工具定义 + 按开关/主模型读图复选框动态注册注销 + 原生多模态输出校验
     read.ts              # 读：来源加载、PDF 提取、原生/远程多模态、视频画面+ASR
     probe.ts             # 设置页测试连接：按风格探测模型名称 / 音色名称（ZONOS / OpenAI / DeepSeek）
     video.ts             # 视频采样/场景切换/运动/兜底选帧、自动变化细节、裁剪、拼图、时间覆盖
@@ -368,7 +370,7 @@ npm run check   # tsc --noEmit
 npm test        # node --test --test-concurrency=1 tests/*.test.ts
 ```
 
-测试覆盖：配置 sanitize / 脱敏 / 合并（含读模式、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），**设置页测试连接**（`normalizeBaseUrl` 裸 IP/域名、ZONOS `/v1/models` + `/v2/speakers` 与 ASR 固定 SenseVoice、OpenAI 模型与音色接口/内置回退、DeepSeek 内置音色与 401 鉴权失败、部分失败警告、取消与无效地址、API 使用未保存地址/令牌且不回退覆盖已保存配置、页面按钮与下拉框），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）。**原生多模态**：`registerMultimodal` 自动注册 / `remote` / `native` / 旧宿主回退与错误、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（自定义覆盖 > 工具管理 > 系统 PATH）、页面与 API、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。
+测试覆盖：配置 sanitize / 脱敏 / 合并（含主模型读图复选框、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），**设置页测试连接**（`normalizeBaseUrl` 裸 IP/域名、ZONOS `/v1/models` + `/v2/speakers` 与 ASR 固定 SenseVoice、OpenAI 模型与音色接口/内置回退、DeepSeek 内置音色与 401 鉴权失败、部分失败警告、取消与无效地址、API 使用未保存地址/令牌且不回退覆盖已保存配置、页面按钮与下拉框），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）。**原生多模态**：复选框勾选/取消/旧宿主回退与工具即时重注册、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（自定义覆盖 > 工具管理 > 系统 PATH）、页面与 API、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。
 
 ## 限制与安全说明
 
@@ -378,7 +380,8 @@ npm test        # node --test --test-concurrency=1 tests/*.test.ts
 - PDF 仅支持文本型 PDF，不支持扫描图片 OCR、加密 PDF 与复杂 CMap 字体映射（可能输出乱码）；扫描件可转图片用读图处理。
 - 视频抽帧依赖 `ffmpeg`：插件不预置二进制，请在「工具管理」子插件中手动下载安装（win32-x64 / linux-x64 有固定清单），或在设置里填写自定义路径/使用系统 PATH；未安装或路径不对时读视频会报明确错误并提示。
 - 工具管理下载的工具未预置进插件包或发行包；需要运行环境能访问清单中的 HTTPS 来源，下载后存放在插件 `data/tools`（`.gitignore` 已忽略，不进入版本库）。Git 的固定下载清单目前仅 win32-x64（MinGit）；linux-x64 可用内置 Git 后端或手动配置 git 路径。
-- 远程模式读图片/视频需要支持视觉输入且兼容 `/v1/chat/completions` 的远端模型；原生多模态模式依赖宿主提供 `ctx.tools.registerMultimodal` 且当前主模型支持图片输入（旧宿主自动回退远程模式；`native` 在旧宿主会明确报错）。原生模式单图限 PNG/JPEG/WebP ≤ 4 MiB、单次合计 ≤ 16 MiB、文字资料 ≤ 64 KiB。视频自动选帧基于低分辨率网格变化，可能遗漏极短画面；`coverage.timelineComplete` 恒为 `false`，自动聚焦热区只表示持续局部变化，不代表语义重要性。
+- 读图：用户可通过「优先用主模型读图」复选框选择——勾选且宿主提供 `ctx.tools.registerMultimodal` 时由主模型直接看原生图片块（不调用远端读模型）；取消勾选或宿主不支持时自动回退到配置的远端视觉模型。插件只能检测宿主是否提供原生多模态接口，无法探测当前主模型本身是否具备视觉能力；若主模型不能看图，请取消勾选并配置兼容 `/v1/chat/completions` 的远端视觉模型。原生模式单图限 PNG/JPEG/WebP ≤ 4 MiB、单次合计 ≤ 16 MiB、文字资料 ≤ 64 KiB。
+- 读视频一律先抽帧成 JPEG 再按读图路径处理（主模型或远端视觉模型）；自动选帧基于低分辨率网格变化，可能遗漏极短画面；`coverage.timelineComplete` 恒为 `false`，自动聚焦热区只表示持续局部变化，不代表语义重要性。
 - 短期媒体引用仅用于同一插件进程内的会话交接，临时文件在插件 `data/media/`，有效期内有权限访问该插件数据目录的人仍可读取这些文件；请限制对 `plugins/omni/data/` 的访问，并及时释放或等待过期/应用新设置清理。
 - 不包含任何本地 TTS/ASR 推理、生图模型、唱歌模型或本地视觉理解模型；语音/唱歌/ComfyUI 调用远程 HTTP API，视觉理解由远端模型或宿主主模型原生多模态完成。
 - Git 子插件的本机 `system` 后端依赖宿主机器的 git（非交互环境不会弹出凭据输入，私有远程仓库请预先配置凭据助手/SSH 密钥/令牌）；`builtin` 后端不依赖 git，但只覆盖本地常用操作，不读取 packfile、不执行 hooks、不处理合并/冲突与网络操作。仓库路径全部限制在配置的仓库根目录内；远程 URL 与分支名均做参数校验并拒绝以 `-` 开头，避免被 git CLI 当作选项。
