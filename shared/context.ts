@@ -45,6 +45,10 @@ export type PluginContext = {
   };
   provide(name: string, value: unknown): void;
   get<T = any>(name: string, strict?: boolean): T | undefined;
+  /** 宿主公开人格列表（旧宿主可能没有）；用于按人格 ID 解析人格显示名。 */
+  personas?: {
+    list(): Promise<Array<{ id: string; name?: string }>> | Array<{ id: string; name?: string }>;
+  };
   effect<T>(fn: () => T): T;
   on?(event: string, handler: (payload: any) => unknown | Promise<unknown>): () => void;
   emit?(event: string, payload: unknown): void;

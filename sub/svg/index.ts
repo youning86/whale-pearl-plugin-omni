@@ -50,7 +50,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
       additionalProperties: false,
     },
     danger: "ask",
-    async run(args: any) {
+    async run(args: any, session?: any) {
       try {
         if (!cfg.enabled) return { status: "error", error: "SVG 子插件已停用" };
         if (!parentWriteEnabled) return { status: "error", error: "主插件的「写」功能已禁用" };
@@ -76,6 +76,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
               source: "svg",
               kind: "image",
               title: filename.replace(/\.svg$/i, ""),
+              ...(typeof session?.personaId === "string" && session.personaId.trim() ? { personaId: session.personaId.trim() } : {}),
               metadata: {
                 filename,
                 ...(info.width ? { width: info.width } : {}),

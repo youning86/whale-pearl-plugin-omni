@@ -16,6 +16,7 @@ import {
   fileTypeOf,
   normalizeAssetConfig,
   normalizeAssetTags,
+  personaFolderName,
   typeForMime,
 } from "../sub/assets/assets.ts";
 import { apply as applyAssets } from "../sub/assets/index.ts";
@@ -907,6 +908,148 @@ test("Agent 写入/编辑文档自动收录：首次写入生成资产，编辑�
     assert.equal(existsSync(join(dir, "docs", "guide.md")), true);
     assert.equal((await lstat(join(dir, ".omni-assets", "index.json"))).isFile(), true);
     h.dispose();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+/* ================================ 人格专属文件夹 ================================ */
+
+test("AssetLibrary 人格文件夹：首次保存建「人格名-唯一后缀」目录，同名人不同 ID 不冲突，公共资产仍在 files/", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omni-assets-persona-"));
+  try {
+    const lib = new AssetLibrary({ root: dir, config: { ...ASSET_DEFAULTS, libraryDir: "assets" } });
+    const png = Buffer.from("png-bytes-persona");
+    const personaA = { id: "persona-a", name: "小助手" };
+    const personaB = { id: "persona-b", name: "小助手" };
+    const folderA = `assets/${personaFolderName("小助手", "persona-a")}`;
+    const folderB = `assets/${personaFolderName("小助手", "persona-b")}`;
+    assert.match(personaFolderName("小助手", "persona-a"), /^小助手-[a-f0-9]{8}$/);
+    assert.notEqual(personaFolderName("小助手", "persona-a"), personaFolderName("小助手", "persona-b"), "同名人格后缀不同");
+
+    // 首次保存前不预建人格目录；保存时自动创建
+    assert.equal(existsSync(join(dir, folderA)), false);
+    const publicAsset = await lib.saveBytes({ bytes: png, filename: "pub.png", source: "agent", title: "公共图" });
+    assert.equal(publicAsset.path, `assets/files/${publicAsset.id}.png`);
+    assert.equal(existsSync(join(dir, folderA)), false, "公共保存不创建人格目录");
+
+    const first = await lib.saveBytes({ bytes: png, filename: "a.png", source: "agent", title: "A 图", persona: personaA });
+    assert.ok(first.path.startsWith(folderA + "/"), first.path);
+    assert.equal(first.managed, true);
+    assert.equal(first.metadata.personaId, "persona-a");
+    assert.equal(first.metadata.personaName, "小助手");
+    assert.equal(existsSync(join(dir, folderA)), true);
+    assert.equal(await readFile(join(dir, first.path), "utf8"), "png-bytes-persona");
+
+    // 同一人格再次保存复用同一文件夹
+    const second = await lib.saveBytes({ bytes: png, filename: "b.png", source: "agent", title: "B 图", persona: personaA });
+    assert.ok(second.path.startsWith(folderA + "/"));
+    assert.equal(second.path.split("/")[1], first.path.split("/")[1], "同一人格复用同一文件夹");
+    assert.equal(existsSync(join(dir, folderB)), false, "另一个人格尚未保存时不创建目录");
+
+    // 同名但不同 ID 的人格进入各自不同的文件夹
+    const other = await lib.saveBytes({ bytes: png, filename: "c.png", source: "agent", title: "C 图", persona: personaB });
+    assert.ok(other.path.startsWith(folderB + "/"));
+    assert.notEqual(other.path.split("/")[1], first.path.split("/")[1]);
+    assert.equal(existsSync(join(dir, folderB)), true);
+
+    // 危险字符人格名被清理，仍带唯一后缀
+    const risky = await lib.saveBytes({ bytes: png, filename: "d.png", source: "agent", persona: { id: "persona-c", name: "../坏/名字" } });
+    assert.ok(risky.path.startsWith("assets/"));
+    assert.equal(risky.path.includes(".."), false);
+    assert.match(risky.path.split("/")[1], /-[a-f0-9]{8}$/);
+
+    // registerFile 带人格：复制进人格文件夹并托管，原文件保留；重复登记同一源路径复用记录并更新副本
+    await mkdir(join(dir, "images"), { recursive: true });
+    await writeFile(join(dir, "images", "src.png"), "src-v1");
+    const copied = await lib.registerFile({ path: "images/src.png", source: "agent", title: "源图", persona: personaA });
+    assert.equal(copied.managed, true);
+    assert.ok(copied.path.startsWith(folderA + "/"), copied.path);
+    assert.equal(copied.metadata.sourcePath, "images/src.png");
+    assert.equal(await readFile(join(dir, copied.path), "utf8"), "src-v1");
+    assert.equal(await readFile(join(dir, "images", "src.png"), "utf8"), "src-v1", "不移动/删除源文件");
+    await writeFile(join(dir, "images", "src.png"), "src-v2");
+    const updated = await lib.registerFile({ path: "images/src.png", source: "agent", title: "新标题", persona: personaA, replaceMeta: true });
+    assert.equal(updated.id, copied.id, "同一人格重复登记同一源路径复用记录");
+    assert.equal(updated.path, copied.path);
+    assert.equal(updated.title, "新标题");
+    assert.equal(await readFile(join(dir, updated.path), "utf8"), "src-v2");
+    const all = await lib.list({});
+    assert.equal(all.total, 6, "公共 1 + 人格 A 2 + 人格 B 1 + 危险名 1 + 复制 1");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("omni_asset_save 人格文件夹：从宿主会话解析人格名，首次自动建目录；公共保存仍进 files/；自动收录同样按人格归档", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "omni-assets-persona-tool-"));
+  try {
+    const { service } = parentService(dir);
+    const h = makeCtx({ configs: { "config.json": { enabled: true, libraryDir: "assets", maxFileMiB: 8, autoSvg: true } }, services: { omni: service } });
+    h.ctx.personas = {
+      list: async () => [
+        { id: "persona-one", name: "小助手" },
+        { id: "persona-two", name: "小助手" },
+        { id: "whale", name: "鲸鲸" },
+      ],
+    };
+    await applyAssets(h.ctx);
+    const saveTool = h.tools.get("omni_asset_save");
+
+    // 无 personaId：公共资产仍在 assets/files/
+    const pub = await saveTool.run({ base64: Buffer.from("pub").toString("base64"), filename: "pub.png" });
+    assert.equal(pub.status, "ok");
+    assert.equal(pub.asset.path, `assets/files/${pub.asset.id}.png`);
+
+    // 人格 A 首次操作自动创建文件夹，后续复用
+    const folderOne = `assets/${personaFolderName("小助手", "persona-one")}`;
+    const folderTwo = `assets/${personaFolderName("小助手", "persona-two")}`;
+    const folderWhale = `assets/${personaFolderName("鲸鲸", "whale")}`;
+    assert.equal(existsSync(join(dir, folderOne)), false);
+    const one = await saveTool.run({ content: "# A 文档", filename: "note.md", title: "A 文档" }, { personaId: "persona-one" });
+    assert.equal(one.status, "ok");
+    assert.ok(one.asset.path.startsWith(folderOne + "/"), one.asset.path);
+    assert.equal(one.asset.managed, true);
+    assert.equal(one.asset.metadata.personaId, "persona-one");
+    assert.equal(one.asset.metadata.personaName, "小助手");
+    assert.equal(existsSync(join(dir, folderOne)), true);
+    const oneB = await saveTool.run({ base64: Buffer.from("img").toString("base64"), filename: "pic.png" }, { personaId: "persona-one" });
+    assert.ok(oneB.asset.path.startsWith(folderOne + "/"));
+    assert.equal(oneB.asset.path.split("/")[1], one.asset.path.split("/")[1]);
+
+    // 同名人格 B 使用不同后缀文件夹
+    const two = await saveTool.run({ content: "# B 文档", filename: "note.md" }, { personaId: "persona-two" });
+    assert.ok(two.asset.path.startsWith(folderTwo + "/"));
+    assert.notEqual(folderOne, folderTwo);
+
+    // Agent 以 path 保存：在人格会话中复制进人格文件夹并托管
+    await mkdir(join(dir, "images"), { recursive: true });
+    await writeFile(join(dir, "images", "card.png"), "card-bytes");
+    const viaPath = await saveTool.run({ path: "images/card.png", title: "卡片" }, { personaId: "whale" });
+    assert.equal(viaPath.status, "ok");
+    assert.equal(viaPath.asset.managed, true);
+    assert.ok(viaPath.asset.path.startsWith(folderWhale + "/"), viaPath.asset.path);
+    assert.equal(viaPath.asset.metadata.sourcePath, "images/card.png");
+    assert.equal(await readFile(join(dir, viaPath.asset.path), "utf8"), "card-bytes");
+    assert.equal(await readFile(join(dir, "images", "card.png"), "utf8"), "card-bytes");
+    // 无 persona 的 path 保存仍保持按路径引用（公共）
+    const refPublic = await saveTool.run({ path: "images/card.png", title: "公共引用" });
+    assert.equal(refPublic.asset.managed, false);
+    assert.equal(refPublic.asset.path, "images/card.png");
+
+    // 自动收录（SVG 子插件）在人格会话中同样复制进人格文件夹并返回 assetId
+    await applySvg(h.ctx);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="blue"/></svg>';
+    const drawn = await h.tools.get("omni_svg_draw").run({ svg, filename: "drawn" }, { personaId: "persona-one" });
+    assert.equal(drawn.status, "ok");
+    assert.ok(drawn.assetId, "SVG 应自动收录并返回 assetId");
+    const got = await h.tools.get("omni_asset_get").run({ id: drawn.assetId });
+    assert.equal(got.status, "ok");
+    assert.equal(got.asset.managed, true);
+    assert.ok(got.asset.path.startsWith(folderOne + "/"), got.asset.path);
+    assert.equal(got.asset.metadata.personaId, "persona-one");
+    assert.equal(got.asset.metadata.sourcePath, "svg/drawn.svg");
+    assert.equal(existsSync(join(dir, "svg", "drawn.svg")), true, "生成源文件仍保留在工作区");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -12,6 +12,7 @@ import {
   normalizeAssetConfig,
   normalizeAssetSource,
   type AssetConfig,
+  type AssetPersona,
 } from "./assets.ts";
 import { BASE, registerAssetsPage } from "./page.ts";
 
@@ -35,6 +36,32 @@ export async function apply(ctx: PluginContext): Promise<void> {
 
   const disposers = new Map<string, () => void>();
 
+  /**
+   * 解析宿主当前会话所属人格：用 personaId 定位唯一文件夹后缀，向宿主人格列表查询显示名。
+   * 查不到或旧宿主不提供列表时回退 personaId 作为名字；没有 personaId 视为公共资产。
+   */
+  const resolvePersona = async (sessionOrId: any, explicitName?: unknown): Promise<AssetPersona | null> => {
+    const id = typeof sessionOrId === "string"
+      ? sessionOrId.trim()
+      : (typeof sessionOrId?.personaId === "string" ? sessionOrId.personaId.trim() : "");
+    if (!id) return null;
+    let name = typeof explicitName === "string" ? explicitName.trim()
+      : (typeof sessionOrId?.personaName === "string" ? sessionOrId.personaName.trim() : "");
+    if (!name) {
+      try {
+        const personas = (ctx as any).personas ?? (typeof ctx.get === "function" ? ctx.get("personas", false) : undefined);
+        if (personas && typeof personas.list === "function") {
+          const list = await Promise.resolve(personas.list.call(personas));
+          if (Array.isArray(list)) {
+            const matched = list.find((item: any) => item && item.id === id);
+            if (typeof matched?.name === "string" && matched.name.trim()) name = matched.name.trim();
+          }
+        }
+      } catch { /* 查询人格名失败时回退 personaId */ }
+    }
+    return { id, name: name || id };
+  };
+
   const autoRegister = async (input: any): Promise<any | null> => {
     if (!cfg.enabled || !isRecord(input)) return null;
     const source = String(input.source ?? "").trim().toLowerCase();
@@ -52,6 +79,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
     if ((source === "comfyui" || source === "svg") && type.kind !== "image") return null;
     if (source === "sing" && type.kind !== "audio") return null;
     try {
+      const persona = await resolvePersona(input.personaId ?? "", input.personaName);
       return await library.registerFile({
         path,
         source,
@@ -61,6 +89,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
         note: input.note,
         prompt: input.prompt,
         metadata: isRecord(input.metadata) ? input.metadata : undefined,
+        ...(persona ? { persona } : {}),
       });
     } catch (error) {
       ctx.logger.warn("资产库自动收录失败", { source, path, error: errorMessage(error) });
@@ -77,10 +106,11 @@ export async function apply(ctx: PluginContext): Promise<void> {
     return body.replace(/-/g, "+").replace(/_/g, "/");
   };
 
-  const saveFromArgs = async (args: any): Promise<Record<string, unknown>> => {
+  const saveFromArgs = async (args: any, session?: any): Promise<Record<string, unknown>> => {
     if (!cfg.enabled) return { status: "error", error: "资产库子插件已停用" };
     if (!parent?.workspaceRoot) return { status: "error", error: "缺少父插件 omni 服务，无法解析工作区路径" };
     if (!isRecord(args)) return { status: "error", error: "参数必须是对象" };
+    const persona = await resolvePersona(session);
     const path = typeof args.path === "string" ? args.path.trim() : "";
     const base64 = typeof args.base64 === "string" ? args.base64.trim() : "";
     const hasContent = typeof args.content === "string";
@@ -100,7 +130,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
     };
     let record;
     if (path) {
-      record = await library.registerFile({ ...common, path, kind, replaceMeta: true });
+      record = await library.registerFile({ ...common, path, kind, replaceMeta: true, ...(persona ? { persona } : {}) });
     } else if (base64) {
       const dataUrlMime = /^data:([^;,]+)?(?:;[^,]*)?;base64,/i.exec(base64)?.[1];
       const bytes = Buffer.from(cleanBase64(base64), "base64");
@@ -111,6 +141,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
         filename: typeof args.filename === "string" ? args.filename : undefined,
         mime: typeof args.mime === "string" && args.mime.trim() ? args.mime : dataUrlMime,
         kind,
+        ...(persona ? { persona } : {}),
       });
     } else {
       const bytes = Buffer.from(String(args.content), "utf8");
@@ -121,6 +152,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
         filename: typeof args.filename === "string" && args.filename.trim() ? args.filename : "未命名.md",
         mime: typeof args.mime === "string" ? args.mime : undefined,
         kind,
+        ...(persona ? { persona } : {}),
       });
     }
     return { status: "ok", asset: record };
@@ -129,7 +161,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
   const saveTool: ToolDefinitionLike = {
     name: "omni_asset_save",
     description:
-      "资产库：保存/登记资产（图片、音频、文档）。path 登记工作区已有文件（不复制）；base64 保存文件字节（适合 Agent 保存图片/音频）；content 保存文本为文档。自动识别类型（图片 png/jpg/webp/gif/bmp/avif/svg，音频 wav/mp3/ogg/opus/flac/m4a/aac，文档 md/markdown/txt/rst/html/json/csv/tsv/pdf/docx/doc），支持标题、标签、备注、提示词/歌词、收藏与 metadata。",
+      "资产库：保存/登记资产（图片、音频、文档）。path 登记工作区已有文件（在人格会话中会把文件复制进该人格专属文件夹并托管；无 personaId 的公共服务调用保持按路径引用）；base64 保存文件字节（适合 Agent 保存图片/音频）；content 保存文本为文档。人格上下文由宿主会话自动带入：该人格首次保存时在资产库目录自动创建「人格名-唯一后缀」文件夹，后续该人格的资产都保存到同一文件夹；无 personaId 视为公共资产，放在 files/ 下。自动识别类型（图片 png/jpg/webp/gif/bmp/avif/svg，音频 wav/mp3/ogg/opus/flac/m4a/aac，文档 md/markdown/txt/rst/html/json/csv/tsv/pdf/docx/doc），支持标题、标签、备注、提示词/歌词、收藏与 metadata。",
     schema: {
       type: "object",
       properties: {
@@ -150,9 +182,9 @@ export async function apply(ctx: PluginContext): Promise<void> {
       additionalProperties: false,
     },
     danger: "ask",
-    async run(args: any) {
+    async run(args: any, session?: any) {
       try {
-        return await saveFromArgs(args);
+        return await saveFromArgs(args, session);
       } catch (error) {
         return { status: "error", error: errorMessage(error) };
       }

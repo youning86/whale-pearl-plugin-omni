@@ -312,14 +312,16 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
   - 文档：`md / markdown / txt / rst / html / htm / json / csv / tsv / pdf / docx / doc`
 - **存储位置**（都在当前工作区内）：
   - 索引：`<工作区>/.omni-assets/index.json`（schema 1，原子写入；损坏时自动重命名备份为 `index.corrupt-<时间戳>.json` 并从空库恢复，不静默覆盖旧文件）。
-  - 托管文件：Agent 用 `omni_asset_save` 的 `base64`/`content` 保存的文件或用户从页面上传的文件，写入 `<libraryDir>/files/<资产id>.<扩展名>`（`libraryDir` 默认 `assets`）。
-  - 外部引用：ComfyUI、SVG、唱歌、文档写入等自动收录只记录工作区已有文件的相对路径（不复制）；外部文件被移动/删除后画廊对应资产会标记「文件缺失」，可手动删除记录。
+  - 公共托管文件：无 `personaId` 的保存（用户从页面上传、页面导入的托管保存及无会话公共服务调用）写入 `<libraryDir>/files/<资产id>.<扩展名>`（`libraryDir` 默认 `assets`）。
+  - **人格专属文件夹**：Agent 在某个特定人格的会话中保存资产时（工具上下文带 `personaId`，人格名通过宿主 `ctx.personas.list()` 解析；旧宿主查不到名字时回退 `personaId`），该人格**首次保存会在 `<libraryDir>/` 下自动创建 `人格名-唯一后缀/` 文件夹**（唯一后缀取 `sha256(personaId)` 前 8 位，同一人格稳定复用同一文件夹，同名但不同 ID 的人格互不冲突），之后该人格保存/自动收录的资产都复制到该文件夹并记录 `metadata.personaId`、`metadata.personaName`（由路径登记时另记 `metadata.sourcePath`）；清理由人格名中的路径分隔符/控制字符与非法字符完成，原工作区源文件保留不动。
+  - 外部引用：没有 `personaId` 的 ComfyUI、SVG、唱歌、文档写入等自动收录只记录工作区已有文件的相对路径（不复制）；外部文件被移动/删除后画廊对应资产会标记「文件缺失」，可手动删除记录。带 `personaId` 的自动收录同样复制进该人格文件夹并托管。
 - **自动收录**（均可在设置页逐项开关，默认开启，失败只记日志不影响主流程；触发工具返回结果会附带 `assetId`）：
   - ComfyUI：`omni_comfy_generate` 保存的每张图 → 来源 `comfyui`，标题取提示词（无提示词用文件名），`prompt` 与 `metadata` 记录 `promptId / seed / checkpoint / filename / subfolder / negativePrompt / width / height / steps / cfg / sampler / scheduler`。
   - SVG 绘画：`omni_svg_draw` 保存的 `.svg` → 来源 `svg`，标题取文件名（去扩展名），`metadata` 记录 `width / height / viewBox / filename`。
   - 唱歌：`omni_sing` 保存的音频 → 来源 `sing`，标题 `演唱 · <歌词前 40 字>`，`prompt` 记录完整歌词，`metadata` 记录 `engine / style / voice / mime / bytes / seconds`。
   - 文档：父插件 `omni_file_write` / `omni_file_edit` 写入或编辑的文档类文件 → 来源 `document`，`metadata.lastAction` 为 `write`/`edit`；同一路径复用同一资产记录（不重复创建），保留用户改过的标题/标签/备注，仅更新文件大小、SHA-256、时间与最后编辑动作。
   - 同一路径再次自动收录时按路径 upsert：更新文件大小/SHA-256/MIME/时间与生成参数，合并自动标签，**不覆盖**用户已编辑的标题、备注与收藏；未提供用户标题时保留原值。
+  - **人格归属**：ComfyUI / SVG / 唱歌 / 文档写入工具会把宿主工具会话的 `personaId` 传给资产库服务；在人格会话中首次自动收录会创建该人格的 `人格名-唯一后缀/` 文件夹，并把生成文件复制进该文件夹托管（记录 `metadata.sourcePath` 并复用同源路径记录）；无会话/旧宿主未带 `personaId` 时保持原来的外部路径引用。
 - **页面功能**（`/plugins/omni/assets/`）：
   - 顶部启用复选框即时生效（无需再点保存）；设置卡片可配置目录、单文件上限（1–1024 MiB）与四项自动收录开关，点「保存设置」保存。
   - 画廊支持按类型（图片/音频/文档）、来源、仅收藏筛选与关键词搜索（标题/标签/备注/提示词/路径），按创建时间倒序分页（每次 60 项，可「加载更多」），顶部显示数量/分类/占用统计。
@@ -330,7 +332,7 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 
 | 工具 | 参数 | 说明 |
 | --- | --- | --- |
-| `omni_asset_save` | `path` / `base64` / `content` 三选一；可选 `filename`、`mime`、`kind`（image/audio/document）、`source`（默认 `agent`）、`title`、`tags`（数组）、`note`、`prompt`、`favorite`、`metadata` | `path`：登记工作区已有文件（引用不复制，显式传入元数据会覆盖已有记录元数据）；`base64`：保存字节（支持 `data:...;base64,` 前缀，适合 Agent 保存图片/音频）；`content`：把文本保存为文档（filename 留空默认 `未命名.md`）。返回完整资产记录（含 `id`、`path`、`kind`、`source`、`title` 等） |
+| `omni_asset_save` | `path` / `base64` / `content` 三选一；可选 `filename`、`mime`、`kind`（image/audio/document）、`source`（默认 `agent`）、`title`、`tags`（数组）、`note`、`prompt`、`favorite`、`metadata` | `path`：登记工作区已有文件（无 `personaId` 的公共服务调用为引用不复制；在人格会话中会把文件复制进该人格专属文件夹并托管，显式传入元数据会覆盖已有记录元数据）；`base64`：保存字节（支持 `data:...;base64,` 前缀，适合 Agent 保存图片/音频）；`content`：把文本保存为文档（filename 留空默认 `未命名.md`）。人格会话按当前人格归档到 `人格名-唯一后缀/`，无 personaId 归公共 `files/`。返回完整资产记录（含 `id`、`path`、`kind`、`source`、`title` 等） |
 | `omni_asset_list` | 可选 `kind`、`source`、`tag`、`q`、`favorite`、`sort`（newest/oldest/updated/title/size）、`limit`（1–500，默认 120）、`offset` | 列出/搜索资产，返回 `total`、`count`、`stats` 与 `assets`（含 `missing` 标记） |
 | `omni_asset_get` | `id` | 按 id 获取元数据；可把返回的 `path` 交给 `omni_read` / `omni_file_read` 查看内容 |
 | `omni_asset_update` | `id` + 可选 `title`、`tags`、`note`、`prompt`、`favorite`、`metadata` | 修改元数据（`tags` 整体替换；`metadata` 合并），不改变文件与路径 |
@@ -451,7 +453,7 @@ npm test        # node --test --test-concurrency=1 tests/*.test.ts
 - 读图：用户可通过「优先用主模型读图」复选框选择——勾选且宿主提供 `ctx.tools.registerMultimodal` 时由主模型直接看原生图片块（不调用远端读模型）；取消勾选或宿主不支持时自动回退到配置的远端视觉模型。插件只能检测宿主是否提供原生多模态接口，无法探测当前主模型本身是否具备视觉能力；若主模型不能看图，请取消勾选并配置兼容 `/v1/chat/completions` 的远端视觉模型。原生模式单图限 PNG/JPEG/WebP ≤ 4 MiB、单次合计 ≤ 16 MiB、文字资料 ≤ 64 KiB。
 - 读视频一律先抽帧成 JPEG 再按读图路径处理（主模型或远端视觉模型）；自动选帧基于低分辨率网格变化，可能遗漏极短画面；`coverage.timelineComplete` 恒为 `false`，自动聚焦热区只表示持续局部变化，不代表语义重要性。
 - 短期媒体引用仅用于同一插件进程内的会话交接，临时文件在插件 `data/media/`，有效期内有权限访问该插件数据目录的人仍可读取这些文件；请限制对 `plugins/omni/data/` 的访问，并及时释放或等待过期/应用新设置清理。
-- 资产库索引与托管文件位于工作区内（`.omni-assets/index.json` 与 `<libraryDir>/files/`），有工作区访问权限的人可读取；自动收录的外部引用只保存路径不复制文件，不保留历史版本，删除外部资产默认不会删除源文件。单文件上限受设置约束（默认 64 MiB，页面/上传均校验），大文件上传会完整读入内存后再写入，请避免在内存紧张时上传接近上限的文件。
+- 资产库索引与托管文件位于工作区内（`.omni-assets/index.json`、公共 `<libraryDir>/files/` 与各人格 `<libraryDir>/<人格名>-<唯一后缀>/`），有工作区访问权限的人可读取；自动收录的外部引用只保存路径不复制文件，不保留历史版本，删除外部资产默认不会删除源文件。单文件上限受设置约束（默认 64 MiB，页面/上传均校验），大文件上传会完整读入内存后再写入，请避免在内存紧张时上传接近上限的文件。
 - 不包含任何本地 TTS/ASR 推理、生图模型、唱歌模型或本地视觉理解模型；语音/唱歌/ComfyUI 调用远程 HTTP API，视觉理解由远端模型或宿主主模型原生多模态完成。
 - Git 子插件的本机 `system` 后端依赖宿主机器的 git（非交互环境不会弹出凭据输入，私有远程仓库请预先配置凭据助手/SSH 密钥/令牌）；`builtin` 后端不依赖 git，但只覆盖本地常用操作，不读取 packfile、不执行 hooks、不处理合并/冲突与网络操作。仓库路径全部限制在配置的仓库根目录内；远程 URL 与分支名均做参数校验并拒绝以 `-` 开头，避免被 git CLI 当作选项。
 

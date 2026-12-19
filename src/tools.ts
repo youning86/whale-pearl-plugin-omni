@@ -40,17 +40,19 @@ export type Deps = {
   assetService?: () => any;
 };
 
-async function autoRegisterDocument(deps: Deps, path: string, action: "write" | "edit"): Promise<any | null> {
+async function autoRegisterDocument(deps: Deps, path: string, action: "write" | "edit", session?: ToolSession): Promise<any | null> {
   const type = fileTypeOf(path);
   if (!type || type.kind !== "document") return null;
   try {
     const service = deps.assetService?.();
     if (!service || typeof service.autoRegister !== "function") return null;
+    const personaId = typeof session?.personaId === "string" ? session.personaId : "";
     const record = await service.autoRegister({
       path,
       source: "document",
       kind: "document",
       metadata: { lastAction: action, lastEditedBy: "agent" },
+      ...(personaId ? { personaId } : {}),
     });
     return record && typeof record.id === "string" ? record : null;
   } catch {
@@ -461,11 +463,11 @@ export function registerOmniTools(
           additionalProperties: false,
         },
         danger: "ask",
-        async run(args: any) {
+        async run(args: any, session?: ToolSession) {
           try {
             if (!deps.settings().writeEnabled) return errorResult("「写」功能已禁用");
             const saved = await writeWorkspaceFile(deps.settings(), args ?? {});
-            const asset = await autoRegisterDocument(deps, saved.path, "write");
+            const asset = await autoRegisterDocument(deps, saved.path, "write", session);
             return okResult({ ...saved, ...(asset?.id ? { assetId: asset.id } : {}) });
           } catch (error) {
             return errorResult(error);
@@ -487,11 +489,11 @@ export function registerOmniTools(
           additionalProperties: false,
         },
         danger: "ask",
-        async run(args: any) {
+        async run(args: any, session?: ToolSession) {
           try {
             if (!deps.settings().writeEnabled) return errorResult("「写」功能已禁用");
             const edited = await editWorkspaceFile(deps.settings(), args ?? {});
-            const asset = await autoRegisterDocument(deps, edited.path, "edit");
+            const asset = await autoRegisterDocument(deps, edited.path, "edit", session);
             return okResult({ ...edited, ...(asset?.id ? { assetId: asset.id } : {}) });
           } catch (error) {
             return errorResult(error);

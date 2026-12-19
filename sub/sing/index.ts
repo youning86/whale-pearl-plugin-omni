@@ -124,6 +124,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
               kind: "audio",
               title: `演唱 · ${textValue.slice(0, 40)}`,
               prompt: textValue,
+              ...(typeof session?.personaId === "string" && session.personaId.trim() ? { personaId: session.personaId.trim() } : {}),
               metadata: {
                 engine: audio.engine,
                 style: audio.style,

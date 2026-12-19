@@ -85,7 +85,7 @@ export function renderAssetsPage(config: AssetConfig, status: string): string {
 <form id="settingsForm" class="card" onsubmit="return false">
 <h2>资产库设置</h2>
 <div class="grid">
-<div><label class="field" for="libraryDir">工作区内的资产库目录</label><input id="libraryDir" type="text" value="${escapeHtml(config.libraryDir)}"><p class="hint">Agent 保存/页面上传的文件放在此目录的 files/ 下；索引位于工作区 .omni-assets/。相对工作区根目录，不能包含 .. 或盘符。</p></div>
+<div><label class="field" for="libraryDir">工作区内的资产库目录</label><input id="libraryDir" type="text" value="${escapeHtml(config.libraryDir)}"><p class="hint">公共资产（页面上传、导入引用及无 personaId 的公共服务调用）放在此目录的 files/ 下；Agent 在某个特定人格会话中保存时，首次会在该目录下自动创建「人格名-唯一后缀」文件夹，并把该人格的资产都保存到该文件夹中；索引位于工作区 .omni-assets/。相对工作区根目录，不能包含 .. 或盘符。</p></div>
 <div><label class="field" for="maxFileMiB">单文件上限（MiB）</label><input id="maxFileMiB" type="number" min="1" max="1024" value="${config.maxFileMiB}"></div>
 </div>
 <div class="grid" style="margin-top:6px">

@@ -178,6 +178,13 @@ export type AssetStats = {
   favorites: number;
 };
 
+export type AssetPersona = {
+  /** 宿主人格唯一 ID（用于生成不会与同名人格冲突的唯一后缀）。 */
+  id: string;
+  /** 人格显示名（用于文件夹前缀）。 */
+  name: string;
+};
+
 export type RegisterAssetInput = {
   path: string;
   source?: string;
@@ -192,6 +199,8 @@ export type RegisterAssetInput = {
   replaceMeta?: boolean;
   /** 内部使用：标记文件由资产库托管（位于 libraryDir/files 下）。 */
   managed?: boolean;
+  /** 人格上下文：提供时把文件复制到 <libraryDir>/<人格名>-<唯一后缀>/ 下并托管（首次保存自动建目录）。 */
+  persona?: AssetPersona | null;
 };
 
 export type SaveAssetBytesInput = {
@@ -206,7 +215,33 @@ export type SaveAssetBytesInput = {
   prompt?: unknown;
   favorite?: boolean;
   metadata?: Record<string, unknown>;
+  /** 人格上下文：提供时保存到 <libraryDir>/<人格名>-<唯一后缀>/ 下；缺省为公共 files/ 目录。 */
+  persona?: AssetPersona | null;
 };
+
+/** 人格文件夹前缀清理：移除路径分隔符/控制字符与非法文件名字符，保留可读人格名。 */
+export function cleanPersonaFolderPrefix(value: unknown): string {
+  let raw = typeof value === "string" ? value : "";
+  raw = raw.replace(/[\x00-\x1f\x7f<>:"/\\|?*]+/g, " ").replace(/\s+/g, " ").trim();
+  raw = raw.replace(/^\.+/, "").trim();
+  raw = Array.from(raw).slice(0, 48).join("").replace(/\.+$/, "").trim();
+  return raw || "人格";
+}
+
+/** 人格专属文件夹名：人格名 + 由人格 ID 派生的稳定唯一后缀（同名不同 ID 不会冲突）。 */
+export function personaFolderName(name: string, id: string): string {
+  const prefix = cleanPersonaFolderPrefix(name);
+  const suffix = createHash("sha256").update(String(id)).digest("hex").slice(0, 8);
+  return `${prefix}-${suffix}`;
+}
+
+function normalizePersona(value: unknown): AssetPersona | null {
+  if (!isRecord(value)) return null;
+  const id = typeof value.id === "string" ? value.id.trim() : "";
+  if (!id) return null;
+  const name = cleanPersonaFolderPrefix(value.name || id);
+  return { id, name };
+}
 
 export type AssetQuery = {
   kind?: string;
@@ -498,13 +533,108 @@ export class AssetLibrary {
       const sha256 = await sha256File(resolved.full);
       const index = await loadIndex(root);
       const nowIso = this.now().toISOString();
-      const managed = input.managed === true || resolved.relativePath.startsWith(`${cfg.libraryDir.replace(/\/+$/, "")}/files/`);
-      const existing = index.assets.find((item) => item.path === resolved.relativePath);
-      const source = normalizeAssetSource(input.source, existing?.source ?? "agent");
+      const persona = normalizePersona(input.persona);
       const inputTags = normalizeAssetTags(input.tags);
       const inputNote = input.note !== undefined ? cleanAssetNote(input.note) : undefined;
       const inputPrompt = typeof input.prompt === "string" ? input.prompt.slice(0, 8000) : undefined;
       const metadata = this.normalizeMetadata(input.metadata);
+
+      // 人格上下文：把文件复制进人格专属文件夹（首次保存时自动创建 <人格名>-<唯一后缀>/），
+      // 记录指向资产库托管副本，原工作区文件保留不动；同一人格重复登记同一源路径时复用旧记录覆盖副本。
+      if (persona) {
+        const libraryDir = cfg.libraryDir.replace(/\/+$/, "");
+        const folder = personaFolderName(persona.name, persona.id);
+        const targetDirRel = `${libraryDir}/${folder}`;
+        const personaMeta = { personaId: persona.id, personaName: persona.name, sourcePath: resolved.relativePath };
+        const existingCopy = index.assets.find((item) =>
+          item.managed && item.metadata?.personaId === persona.id && item.metadata?.sourcePath === resolved.relativePath);
+        let record: AssetRecord;
+        let relPath: string;
+        let fullPath: string;
+        if (existingCopy) {
+          record = existingCopy;
+          relPath = existingCopy.path;
+          await ensureSafeDir(root, relPath.split("/").slice(0, -1).join("/"));
+          fullPath = resolveInside(root, relPath).full;
+        } else {
+          const ids = new Set(index.assets.map((item) => item.id));
+          const id = makeAssetId(ids, this.now());
+          relPath = `${targetDirRel}/${id}.${type.ext}`;
+          await ensureSafeDir(root, libraryDir);
+          await ensureSafeDir(root, targetDirRel);
+          fullPath = resolveInside(root, relPath).full;
+          record = {
+            id,
+            kind: type.kind,
+            source: normalizeAssetSource(input.source, "agent"),
+            path: relPath,
+            title: cleanAssetTitle(input.title, baseNameOf(resolved.relativePath)),
+            tags: inputTags,
+            note: inputNote ?? "",
+            prompt: inputPrompt ?? "",
+            favorite: input.favorite === true,
+            mime: type.mime,
+            ext: type.ext,
+            size: info.size,
+            sha256,
+            managed: true,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            metadata: { ...metadata, ...personaMeta },
+          };
+          try {
+            await writeFile(fullPath, await readFile(resolved.full), { flag: "wx", mode: 0o644 });
+          } catch (error) {
+            throw new Error("保存资产文件失败：" + errorMessage(error));
+          }
+          index.assets.push(record);
+          index.updatedAt = nowIso;
+          try {
+            await saveIndex(root, index);
+          } catch (error) {
+            await rm(fullPath, { force: true }).catch(() => undefined);
+            throw error;
+          }
+          return record;
+        }
+        // 复用已有托管副本：覆盖副本内容并更新记录的来源/元数据（replaceMeta 语义与普通登记一致）。
+        const replace = input.replaceMeta === true;
+        const bytes = await readFile(resolved.full);
+        try {
+          await writeFile(fullPath, bytes, { mode: 0o644 });
+        } catch (error) {
+          throw new Error("保存资产文件失败：" + errorMessage(error));
+        }
+        record.kind = type.kind;
+        record.source = input.source ? normalizeAssetSource(input.source, record.source) : record.source;
+        record.mime = type.mime;
+        record.ext = type.ext;
+        record.size = info.size;
+        record.sha256 = sha256;
+        record.managed = true;
+        record.updatedAt = nowIso;
+        record.metadata = { ...record.metadata, ...metadata, ...personaMeta };
+        if (replace) {
+          if (input.title !== undefined) record.title = cleanAssetTitle(input.title, record.title);
+          record.tags = inputTags;
+          if (inputNote !== undefined) record.note = inputNote;
+          if (inputPrompt !== undefined) record.prompt = inputPrompt;
+          if (input.favorite !== undefined) record.favorite = input.favorite === true;
+        } else {
+          if (input.title !== undefined && !record.title) record.title = cleanAssetTitle(input.title, baseNameOf(resolved.relativePath));
+          record.tags = normalizeAssetTags([...record.tags, ...inputTags]);
+          if (inputNote !== undefined && !record.note) record.note = inputNote;
+          if (inputPrompt !== undefined && inputPrompt) record.prompt = inputPrompt;
+          if (input.favorite === true) record.favorite = true;
+        }
+        index.updatedAt = nowIso;
+        await saveIndex(root, index);
+        return record;
+      }
+
+      const managed = input.managed === true || resolved.relativePath.startsWith(`${cfg.libraryDir.replace(/\/+$/, "")}/files/`);
+      const existing = index.assets.find((item) => item.path === resolved.relativePath);
+      const source = normalizeAssetSource(input.source, existing?.source ?? "agent");
       if (existing) {
         const replace = input.replaceMeta === true;
         existing.kind = type.kind;
@@ -576,12 +706,14 @@ export class AssetLibrary {
       const index = await loadIndex(root);
       const ids = new Set(index.assets.map((item) => item.id));
       const id = makeAssetId(ids, this.now());
+      const persona = normalizePersona(input.persona);
       const libraryDir = cfg.libraryDir.replace(/\/+$/, "");
-      const filesDirRel = `${libraryDir}/files`;
+      // 公共资产仍放 libraryDir/files/；带人格上下文时放 libraryDir/<人格名>-<唯一后缀>/，首次保存自动建目录。
+      const targetDirRel = persona ? `${libraryDir}/${personaFolderName(persona.name, persona.id)}` : `${libraryDir}/files`;
       await ensureSafeDir(root, libraryDir);
-      const filesDir = await ensureSafeDir(root, filesDirRel);
-      const relPath = `${filesDirRel}/${id}.${type.ext}`;
-      const fullPath = join(filesDir, `${id}.${type.ext}`);
+      const targetDir = await ensureSafeDir(root, targetDirRel);
+      const relPath = `${targetDirRel}/${id}.${type.ext}`;
+      const fullPath = join(targetDir, `${id}.${type.ext}`);
       try {
         await writeFile(fullPath, bytes, { flag: "wx", mode: 0o644 });
       } catch (error) {
@@ -606,7 +738,10 @@ export class AssetLibrary {
         managed: true,
         createdAt: nowIso,
         updatedAt: nowIso,
-        metadata: this.normalizeMetadata(input.metadata),
+        metadata: {
+          ...this.normalizeMetadata(input.metadata),
+          ...(persona ? { personaId: persona.id, personaName: persona.name } : {}),
+        },
       };
       index.assets.push(record);
       index.updatedAt = nowIso;
