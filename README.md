@@ -257,7 +257,7 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 
 - `system` 后端通过 `spawn(gitPath, args)` 直接传参数数组、不经过 shell；自动设置 `GIT_TERMINAL_PROMPT=0` / `GCM_INTERACTIVE=never` 避免交互式凭据卡住，超时/取消会结束进程树。它会执行仓库自带的 Git hooks（与命令行 `git` 一致）。
 - `builtin` 后端自己实现对象库（blob/tree/commit 松散对象 + zlib + SHA-1）、v2 index、分支/HEAD/packed-refs、`.gitignore` 匹配、Myers 行级 diff，与本机 git 创建的仓库互相兼容（有互操作测试验证）。不执行 hooks，也不支持 packfile、worktree/gitlink、merge/rebase/冲突处理与网络操作；遇到这些情况会返回明确错误并提示改用 `system` 或 `auto`。
-- Git 不预置在插件包内：`auto`/`system` 会优先使用「工具管理」子插件下载安装的 Git（windows-x64 提供固定 MinGit 下载清单；linux-x64 可直接用内置后端，或配置本机/自定义 git 路径）。
+- Git 不预置在插件包内：`auto`/`system` 会优先使用「工具管理」子插件下载安装的 Git（win32-x64 提供固定 MinGit 清单；linux-x64 / linux-arm64 提供固定静态版下载清单；其他平台可用内置后端，或配置本机/自定义 git 路径）。
 - **仓库必须位于「仓库根目录」内**：`repoRoot` 留空=主插件工作区根目录，可填相对主插件工作区的路径或绝对路径；工具参数 `repo` 是相对 `repoRoot` 的路径或位于 `repoRoot` 内的绝对路径，`..` 越界会被拒绝。未传 `repo` 时使用 `defaultRepo`（默认 `.`，即 `repoRoot` 本身）。
 
 工具一览（`danger: safe` 只读，`ask` 修改；都要通过主插件「写」开关与本子插件 `enabled` 开关的双重检查）：
@@ -313,7 +313,7 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
   - **使用本地路径**：卡片下方可填写本机 / 容器内已有可执行文件路径（如 `/usr/bin/ffmpeg`、`/usr/bin/git`、`C:\...\git.exe`）并点「使用本地路径」，**不下载**，直接调用本地二进制；选择保存在 `data/tools/.sources.json`，重启/重载后仍生效，页面会提示路径当前是否存在。之后点上方下载按钮会切回下载来源；「删除/清除本地路径」会移除已安装文件和本地选择。
   - 解析优先级：**设置页自定义路径**（`ffmpegPath` / `gitPath` 非默认值）→ **工具管理本地路径** → **工具管理自定义下载版本**（上传 / URL / 自定义 URL 的 ffmpeg/git）→ **固定清单官方安装版本** → **系统 PATH**。旧配置保留的 `"ffmpeg"` / `"git"` 仍兼容。
 - **自定义工具（手动上传 / URL 获取）**：页面提供「自定义工具」表单，支持工具 ID（`ffmpeg` / `git` 或任意通用 ID）、显示名称、版本、获取方式（URL 或本地文件）、可执行文件相对路径（ZIP 内路径如 `bin/ffmpeg`；留空自动识别，如 `ffmpeg`/`ffprobe`/`git` 或唯一文件）、包类型（auto/raw/zip/gzip）和可选 SHA-256。
-  - **工具 ID 填 `ffmpeg` 或 `git`**：作为对应内置工具的自定义版本，状态合并显示在内置卡片中（自定义列表不重复显示），自动带给「读/听」和 Git 子插件使用；例如 linux-x64 没有固定 Git 清单时，可上传/URL 安装自定义 Git。
+  - **工具 ID 填 `ffmpeg` 或 `git`**：作为对应内置工具的自定义版本，状态合并显示在内置卡片中（自定义列表不重复显示），自动带给「读/听」和 Git 子插件使用；例如没有固定 Git 清单的平台，或需要使用自己的 Git 版本时，可上传/URL 安装自定义 Git。
   - **其它 ID**：作为通用自定义工具安装到 `data/tools/custom/<id>/<version>-<平台>-<架构>/`，在页面下方列表显示状态与进度，支持取消、删除（只删自有目录）；不会自动执行或暴露为可调用命令，仅供用户管理/查看。
   - 上传采用原始字节流（`application/octet-stream` + `X-Toolbox-Meta` base64url JSON 头，单次上限 512 MiB），不经过 base64 膨胀；URL 只允许 http/https。自动识别文件头：ZIP 走安全全量解压（拒绝 ZIP64/加密/分卷/符号链接/重复成员/路径穿越/超限，最多 4000 个文件、解压上限 1 GiB），gzip 解单文件，其余按 raw 单文件处理；记录 `.install.json`（schema 2）包含来源、包类型、可执行文件 SHA-256 与实际大小。未填写 SHA-256 时只校验大小与结构，页面已提示仅安装可信来源。
   - 后台任务在页面断开后继续，每 1 秒轮询状态；安装失败/取消会清理 `.tmp` 暂存目录，不留下半安装状态；`ffmpeg` 自定义 ZIP 若同目录有 `ffprobe(.exe)` 会一并登记。
@@ -335,9 +335,11 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 | FFmpeg（含 ffprobe） | `win32-x64` | 9.0.2 | `https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip`（essentials build，GPL-3.0-or-later） | `60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba` | 压缩包上限 256 MiB；展开 ≤512 MiB、≤200 文件；只选择性提取 ffmpeg.exe / ffprobe.exe / LICENSE / README.txt 并逐个校验字节数与 SHA-256 | `ffmpeg -version` 匹配 `^ffmpeg version 9.0.2` |
 | FFmpeg（含 ffprobe） | `linux-x64` | 6.0 | `https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-linux-x64.gz` 与 `ffprobe-linux-x64.gz`（GPL-3.0-or-later） | gzip：`17c1ae10...`（28,928,723 字节）/ `88ca6818...`（28,861,806 字节）；解压后 78,683,840 / 78,557,440 字节，SHA-256 分别在清单中固定并二次校验 | 两个 gzip 单文件流式解压，`chmod 755` | `ffmpeg -version` 匹配 `^ffmpeg version 6\.0` |
 | Git（MinGit 便携包） | `win32-x64` | 2.48.1.windows.1 | `https://github.com/git-for-windows/git/releases/download/v2.48.1.windows.1/MinGit-2.48.1-64-bit.zip`（GPL-2.0-only） | `11e8f462726827acccc7ecdad541f2544cbe5506d70fef4fa1ffac7c16288709` | 47,453,267 字节；展开 ≤256 MiB、≤2000 文件（实际约 347 个文件） | `cmd/git.exe --version` 匹配 `^git version 2.48.1` |
+| Git（Linux 静态版） | `linux-x64` | 2.56.1 | `https://github.com/0ploy/zdev-static-tools/releases/download/git-2.56.1-4/git-linux-amd64.tar.gz`（GPL-2.0-only，musl 静态客户端版） | `c784ec9a09dc9814ac2eb0441265604788674c14c8e37a4f9c6ee4d22e75880e` | 7,334,933 字节；展开 ≤64 MiB、≤400 文件（实际约 218 条：`bin/git`、`libexec/git-core`、`share`，含指向归档内部的相对符号链接） | `bin/git --version` 匹配 `^git version 2.56.1`，并校验 `bin/git` 字节数与 SHA-256 |
+| Git（Linux 静态版） | `linux-arm64` | 2.56.1 | `https://github.com/0ploy/zdev-static-tools/releases/download/git-2.56.1-4/git-linux-arm64.tar.gz`（GPL-2.0-only，musl 静态客户端版） | `e92f4b172ac540bfbe417792279522ea6c2b42b779f4e116a8f9af7d7b69b4f5` | 7,083,957 字节；展开 ≤64 MiB、≤400 文件 | `bin/git --version` 匹配 `^git version 2.56.1`，并校验 `bin/git` 字节数与 SHA-256 |
 
-- `git` 当前只提供 `win32-x64` 固定清单；`linux-x64` 等平台页面不再只提示「暂无固定下载清单」，可直接填写自定义下载 URL 或本地路径使用自定义 Git；也可继续使用 Git 子插件的 `auto` 后端回退内置纯 Node Git（本地操作完整可用）或设置 `gitPath`。
-- **下载/解压安全**：流式下载并实时计算 SHA-256、限制归档字节数；ZIP 由内置解析器读取中央目录，拒绝 ZIP64、加密、分卷、符号链接、重复成员、路径穿越（`..`、绝对路径、反斜杠、Windows 保留名）与超限成员，逐成员校验解压后大小与 CRC32（选择性提取还校验清单 SHA-256）；gzip 校验解压后字节数与 SHA-256。固定清单全部文件先写入 `data/tools/.tmp/<工具>-<uuid>/` 暂存目录，校验可执行文件并运行版本命令通过后写 `.install.json` 记录，再原子重命名到正式版本目录；自定义下载/上传同样写入 `.tmp`，校验后原子安装到目标或 `custom/<id>/<version>-<平台>-<架构>/`；失败/取消会清理暂存目录，不会留下半安装状态。
+- `git` 固定清单覆盖 `win32-x64`（MinGit）、`linux-x64` 与 `linux-arm64`（zdev-static-tools 静态版，可在 Alpine / glibc 等 Linux 上运行，HTTPS 使用系统 CA 证书 `/etc/ssl/certs/ca-certificates.crt`）；其他平台仍可填写自定义下载 URL 或本地路径，也可继续使用 Git 子插件的 `auto` 后端回退内置纯 Node Git（本地操作完整可用）或设置 `gitPath`。Linux 静态版与 MinGit 一样不会自动下载，只在工具管理页显式点击安装且校验通过后使用。
+- **下载/解压安全**：流式下载并实时计算 SHA-256、限制归档字节数；ZIP 由内置解析器读取中央目录，拒绝 ZIP64、加密、分卷、符号链接、重复成员、路径穿越（`..`、绝对路径、反斜杠、Windows 保留名）与超限成员，逐成员校验解压后大小与 CRC32（选择性提取还校验清单 SHA-256）；tar.gz 逐块校验 512 字节 tar 头与校验和，只允许普通文件、目录和指向归档内部的相对符号链接，拒绝硬链接/设备文件/越界符号链接/经符号链接写入/重复成员/缺结束块，并限制文件数与解压总量；gzip 校验解压后字节数与 SHA-256。固定清单全部文件先写入 `data/tools/.tmp/<工具>-<uuid>/` 暂存目录，校验可执行文件并运行版本命令通过后写 `.install.json` 记录，再原子重命名到正式版本目录；自定义下载/上传同样写入 `.tmp`，校验后原子安装到目标或 `custom/<id>/<version>-<平台>-<架构>/`；失败/取消会清理暂存目录，不会留下半安装状态。
 - 解析时会重新核对 `.install.json` 与可执行文件存在性/大小（不一致按未安装处理）。`resolveFfmpegExecutable` / `resolveGitExecutable` 的优先级为：**设置页自定义路径覆盖**（`ffmpegPath` 非空且不是 `ffmpeg`；`gitPath` 非空且不是 `git`）→ **工具管理本地路径**（`.sources.json` 中 mode=local）→ **工具管理自定义安装**（上传/URL/自定义 URL 的 ffmpeg/git）→ **固定清单官方安装** → **回退系统 PATH 的 `ffmpeg` / `git` 命令**。因此旧配置里保留的 `"ffmpeg"` / `"git"` 仍兼容，但一旦通过工具管理选择本地路径或安装，就会自动优先使用对应版本。
 - 读视频时若既没有自定义路径、也没有工具管理安装、系统 PATH 也找不到 ffmpeg，会报错并明确提示去「工具管理」子插件手动下载安装；Git `system` 后端找不到时同样提示从「工具管理」安装或改用内置后端。
 - 限制：固定清单下载需要插件进程能直连上述 HTTPS 来源（当前没有下载代理配置项），仅支持清单列出的平台/架构；自定义 URL 下载支持 http/https 任意可达地址且仅校验大小/结构/SHA-256（未填 SHA-256 时不做哈希校验），本地路径要求插件进程有权访问并执行该路径；自定义工具是用户提供的任意可执行文件，插件不会校验其版本/签名，请只安装可信来源。工具许可与来源在页面展示，固定清单安装内容以下载的官方归档为准。
@@ -391,7 +393,7 @@ npm test        # node --test --test-concurrency=1 tests/*.test.ts
 - 工作区外路径一律拒绝；但 Shell 命令本身拥有当前进程权限，属于宿主「完整执行权限」工具（`danger: ask`），请按需启用「写」开关。
 - PDF 仅支持文本型 PDF，不支持扫描图片 OCR、加密 PDF 与复杂 CMap 字体映射（可能输出乱码）；扫描件可转图片用读图处理。
 - 视频抽帧依赖 `ffmpeg`：插件不预置二进制，请在「工具管理」子插件中手动下载安装（win32-x64 / linux-x64 有固定清单），或在设置里填写自定义路径/使用系统 PATH；未安装或路径不对时读视频会报明确错误并提示。
-- 工具管理下载的工具未预置进插件包或发行包；需要运行环境能访问清单中的 HTTPS 来源，下载后存放在插件 `data/tools`（`.gitignore` 已忽略，不进入版本库）。Git 的固定下载清单目前仅 win32-x64（MinGit）；linux-x64 可用内置 Git 后端或手动配置 git 路径。
+- 工具管理下载的工具未预置进插件包或发行包；需要运行环境能访问清单中的 HTTPS 来源，下载后存放在插件 `data/tools`（`.gitignore` 已忽略，不进入版本库）。Git 的固定下载清单覆盖 win32-x64（MinGit）、linux-x64 与 linux-arm64（Linux 静态版）；其他平台可用内置 Git 后端或手动配置 git 路径。
 - 读图：用户可通过「优先用主模型读图」复选框选择——勾选且宿主提供 `ctx.tools.registerMultimodal` 时由主模型直接看原生图片块（不调用远端读模型）；取消勾选或宿主不支持时自动回退到配置的远端视觉模型。插件只能检测宿主是否提供原生多模态接口，无法探测当前主模型本身是否具备视觉能力；若主模型不能看图，请取消勾选并配置兼容 `/v1/chat/completions` 的远端视觉模型。原生模式单图限 PNG/JPEG/WebP ≤ 4 MiB、单次合计 ≤ 16 MiB、文字资料 ≤ 64 KiB。
 - 读视频一律先抽帧成 JPEG 再按读图路径处理（主模型或远端视觉模型）；自动选帧基于低分辨率网格变化，可能遗漏极短画面；`coverage.timelineComplete` 恒为 `false`，自动聚焦热区只表示持续局部变化，不代表语义重要性。
 - 短期媒体引用仅用于同一插件进程内的会话交接，临时文件在插件 `data/media/`，有效期内有权限访问该插件数据目录的人仍可读取这些文件；请限制对 `plugins/omni/data/` 的访问，并及时释放或等待过期/应用新设置清理。

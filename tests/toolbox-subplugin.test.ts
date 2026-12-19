@@ -143,7 +143,7 @@ test("工具管理页面与 API：只读状态、显式安装/取消/删除、�
     assert.equal(res.json().tools[0].supported, true);
     assert.equal(res.json().tools[0].installed, false);
     assert.equal(res.json().tools[1].supported, false);
-    assert.deepEqual(res.json().tools[1].supportedPlatforms, ["win32-x64"]);
+    assert.deepEqual(res.json().tools[1].supportedPlatforms, ["win32-x64", "linux-x64", "linux-arm64"]);
     assert.equal(JSON.stringify(res.json()).includes("tools/.tmp"), false);
 
     const installHandler = h.apis.get(BASE + "api/install");

@@ -93,6 +93,53 @@ export function makeZip(files: Record<string, string | Buffer | null>): Buffer {
   return Buffer.concat([...localParts, centralBuf, eocd]);
 }
 
+type TarTestEntry = {
+  name: string;
+  type?: "file" | "dir" | "symlink" | "hardlink";
+  content?: string | Buffer;
+  linkname?: string;
+  mode?: number;
+};
+
+function tarOctal(value: number, length: number): string {
+  return value.toString(8).padStart(length - 1, "0") + "\0";
+}
+
+/** 生成最小 ustar + gzip 归档，供固定清单 tar.gz 解压测试。 */
+export function makeTarGz(entries: TarTestEntry[], options: { trailingEnd?: boolean } = {}): Buffer {
+  const blocks: Buffer[] = [];
+  for (const entry of entries) {
+    const type = entry.type ?? "file";
+    const typeflag = type === "dir" ? "5" : type === "symlink" ? "2" : type === "hardlink" ? "1" : "0";
+    const data = type === "file" ? Buffer.from(entry.content ?? "") : Buffer.alloc(0);
+    const nameBuf = Buffer.from(entry.name, "utf8");
+    assert.ok(nameBuf.length <= 100, "测试 tar 成员名不能超过 100 字节");
+    const header = Buffer.alloc(512);
+    nameBuf.copy(header, 0);
+    header.write(tarOctal(entry.mode ?? (type === "dir" ? 0o755 : 0o644), 8), 100, "latin1");
+    header.write(tarOctal(0, 8), 108, "latin1");
+    header.write(tarOctal(0, 8), 116, "latin1");
+    header.write(tarOctal(data.length, 12), 124, "latin1");
+    header.write(tarOctal(0, 12), 136, "latin1");
+    header.fill(0x20, 148, 156);
+    header[156] = typeflag.charCodeAt(0);
+    if (entry.linkname) Buffer.from(entry.linkname, "utf8").copy(header, 157);
+    header.write("ustar\0", 257, "latin1");
+    header.write("00", 263, "latin1");
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    header.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, "latin1");
+    blocks.push(header);
+    if (data.length > 0) {
+      blocks.push(data);
+      const pad = (512 - (data.length % 512)) % 512;
+      if (pad) blocks.push(Buffer.alloc(pad));
+    }
+  }
+  if (options.trailingEnd !== false) blocks.push(Buffer.alloc(1024));
+  return gzipSync(Buffer.concat(blocks));
+}
+
 function zipResponse(bytes: Buffer): Response {
   return new Response(new Uint8Array(bytes), { status: 200, headers: { "content-length": String(bytes.length) } });
 }
@@ -141,7 +188,7 @@ async function withTemp(fn: (dir: string) => Promise<void>): Promise<void> {
 
 /* ================================ 固定清单 ================================ */
 
-test("固定清单：FFmpeg（win32-x64 / linux-x64）与 Git（win32-x64）均已固定版本、HTTPS 来源与 SHA-256", () => {
+test("固定清单：FFmpeg（win32-x64 / linux-x64）与 Git（win32-x64 / linux-x64 / linux-arm64）均已固定版本、HTTPS 来源与 SHA-256", () => {
   assert.deepEqual([...TOOL_IDS], ["ffmpeg", "git"]);
   assert.equal(TOOL_LABELS.ffmpeg, "FFmpeg（视频抽帧 / 转码）");
   assert.equal(TOOL_LABELS.git, "Git（本机 Git 后端）");
@@ -171,7 +218,7 @@ test("固定清单：FFmpeg（win32-x64 / linux-x64）与 Git（win32-x64）均�
   assert.deepEqual(Object.keys(linuxFfmpeg!.executables).sort(), ["ffmpeg", "ffprobe"]);
 });
 
-test("固定清单：Git 仅 win32-x64 提供固定 MinGit 下载；其他平台提示支持列表", () => {
+test("固定清单：Git 提供 win32-x64 MinGit 与 linux-x64 / linux-arm64 静态版下载；其他平台提示支持列表", () => {
   const gitWin = manifestFor("git", "win32", "x64");
   assert.ok(gitWin);
   assert.equal(gitWin?.version, "2.48.1.windows.1");
@@ -181,17 +228,174 @@ test("固定清单：Git 仅 win32-x64 提供固定 MinGit 下载；其他平台
   assert.equal(gitWin!.artifacts[0].bytes, 47453267);
   assert.equal(gitWin?.executables.git.file, "cmd/git.exe");
   assert.equal(gitWin?.executables.git.bytes, 46472);
-  assert.equal(manifestFor("git", "linux", "x64"), null);
-  assert.deepEqual(supportedPlatforms("git"), ["win32-x64"]);
+  for (const [arch, sha, bytes] of [
+    ["x64", "c784ec9a09dc9814ac2eb0441265604788674c14c8e37a4f9c6ee4d22e75880e", 7334933],
+    ["arm64", "e92f4b172ac540bfbe417792279522ea6c2b42b779f4e116a8f9af7d7b69b4f5", 7083957],
+  ] as const) {
+    const gitLinux = manifestFor("git", "linux", arch);
+    assert.ok(gitLinux, `缺少 git linux-${arch} 固定清单`);
+    assert.equal(gitLinux?.version, "2.56.1");
+    const artifact = gitLinux!.artifacts[0];
+    assert.equal(artifact.kind, "tar-gzip");
+    assert.equal(artifact.extract, "all");
+    assert.equal(artifact.sha256, sha);
+    assert.equal(artifact.bytes, bytes);
+    assert.match(artifact.url, /^https:\/\/github\.com\/0ploy\/zdev-static-tools\/releases\/download\/git-2\.56\.1-4\//);
+    assert.equal(gitLinux?.executables.git.file, "bin/git");
+    assert.ok((gitLinux?.executables.git.bytes ?? 0) > 0);
+    assert.match(gitLinux?.executables.git.sha256 ?? "", /^[0-9a-f]{64}$/);
+  }
+  assert.equal(manifestFor("git", "darwin", "arm64"), null);
+  assert.deepEqual(supportedPlatforms("git"), ["win32-x64", "linux-x64", "linux-arm64"]);
   assert.deepEqual(supportedPlatforms("ffmpeg").sort(), ["linux-x64", "win32-x64"]);
   for (const manifest of TOOL_MANIFESTS) {
     assert.ok(manifestDownloadBytes(manifest) > 0 || manifest.artifacts.every((artifact) => artifact.bytes === undefined));
     assert.match(manifest.source, /^https:\/\//);
   }
   assert.match(toolInstallDir(gitWin!).replace(/\\/g, "/"), /\/git\/2\.48\.1\.windows\.1-win32-x64$/);
-  const unsupportedStatus = publicToolStatus("git", { platform: "linux", arch: "x64" });
+  assert.match(toolInstallDir(manifestFor("git", "linux", "arm64")!).replace(/\\/g, "/"), /\/git\/2\.56\.1-linux-arm64$/);
+  const linuxStatus = publicToolStatus("git", { platform: "linux", arch: "x64" });
+  assert.equal(linuxStatus.supported, true);
+  assert.equal("version" in linuxStatus ? linuxStatus.version : undefined, "2.56.1");
+  assert.equal(linuxStatus.installed, false);
+  const unsupportedStatus = publicToolStatus("git", { platform: "darwin", arch: "arm64" });
   assert.equal(unsupportedStatus.supported, false);
   assert.equal(unsupportedStatus.installed, false);
+});
+
+/* ================================ tar.gz 固定清单安装与安全解压 ================================ */
+
+test("工具管理：tar.gz 固定清单安装（目录/常规文件/符号链接/权限位/校验记录）", async () => {
+  await withTemp(async (dir) => {
+    const root = join(dir, "tools");
+    const binary = "fake-tar-git-binary\n";
+    const entries: TarTestEntry[] = [
+      { name: "./", type: "dir" },
+      { name: "./bin/", type: "dir" },
+      { name: "./bin/git", content: binary, mode: 0o755 },
+      { name: "./libexec/", type: "dir" },
+      { name: "./libexec/git-core/", type: "dir" },
+      { name: "./libexec/git-core/git", content: "helper\n", mode: 0o755 },
+      { name: "./share/", type: "dir" },
+      { name: "./share/readme.txt", content: "readme\n", mode: 0o644 },
+    ];
+    if (process.platform !== "win32") entries.push({ name: "./bin/git-alias", type: "symlink", linkname: "git" });
+    const tgz = makeTarGz(entries);
+    const manifest: ToolManifest = {
+      id: "git",
+      name: "Fake Static Git",
+      version: "2.56.1",
+      platform: "test",
+      arch: "x64",
+      license: "GPL-2.0-only",
+      source: "https://example.test/git.tar.gz",
+      artifacts: [{
+        kind: "tar-gzip",
+        url: "https://example.test/git.tar.gz",
+        sha256: sha256(tgz),
+        bytes: tgz.length,
+        maxBytes: 1024 * 1024,
+        maxExpandedBytes: 1024 * 1024,
+        maxFiles: 50,
+        extract: "all",
+      }],
+      executables: { git: { file: "bin/git", bytes: Buffer.byteLength(binary), sha256: sha256(binary) } },
+    };
+    const manager = new ToolboxManager({
+      root,
+      platform: "test",
+      arch: "x64",
+      manifests: { git: manifest, ffmpeg: null },
+      fetchImpl: fakeZipFetch(tgz),
+      verify: false,
+    });
+    await manager.init();
+    const started = manager.install("git");
+    assert.equal(started.started, true);
+    const done = await manager.wait("git");
+    assert.equal(done.phase, "done");
+    assert.equal(done.error, undefined);
+    assert.equal(done.installed, true);
+    assert.equal(done.downloadedBytes, tgz.length);
+    const installDir = toolInstallDir(manifest, root);
+    assert.equal(await readFile(join(installDir, "bin", "git"), "utf8"), binary);
+    assert.equal(await readFile(join(installDir, "share", "readme.txt"), "utf8"), "readme\n");
+    assert.equal(existsSync(join(installDir, "libexec", "git-core", "git")), true);
+    if (process.platform !== "win32") {
+      assert.equal((await lstat(join(installDir, "bin", "git-alias"))).isSymbolicLink(), true);
+      assert.ok(((await stat(join(installDir, "bin", "git"))).mode & 0o111) !== 0, "可执行权限位应保留");
+    }
+    const record = JSON.parse(await readFile(join(installDir, ".install.json"), "utf8"));
+    assert.equal(record.files, process.platform === "win32" ? 3 : 4);
+    assert.equal(record.totalBytes, Buffer.byteLength(binary) + Buffer.byteLength("helper\n") + Buffer.byteLength("readme\n"));
+    assert.equal(record.executables.git.file, "bin/git");
+    assert.equal(record.executables.git.bytes, Buffer.byteLength(binary));
+    const installed = inspectManagedTool("git", { root, platform: "test", arch: "x64", manifest });
+    assert.ok(installed);
+    assert.equal(installed?.executables.git.path, join(installDir, "bin", "git"));
+    await manager.close();
+  });
+});
+
+test("工具管理：tar.gz 拒绝路径穿越、越界符号链接、经符号链接写入、硬链接、缺结束块与超限", async () => {
+  await withTemp(async (dir) => {
+    const baseManifest = (tgz: Buffer, artifact: Partial<Extract<ToolManifest["artifacts"][number], { kind: "tar-gzip" }>> = {}): ToolManifest => ({
+      id: "git",
+      name: "Bad Tar Git",
+      version: "2.56.1",
+      platform: "test",
+      arch: "x64",
+      license: "GPL-2.0-only",
+      source: "https://example.test/bad.tar.gz",
+      artifacts: [{
+        kind: "tar-gzip",
+        url: "https://example.test/bad.tar.gz",
+        sha256: sha256(tgz),
+        bytes: tgz.length,
+        maxBytes: 1024 * 1024,
+        maxExpandedBytes: 1024 * 1024,
+        maxFiles: 50,
+        extract: "all",
+        ...artifact,
+      }],
+      executables: { git: { file: "bin/git" } },
+    });
+    const cases: Array<{ label: string; entries: TarTestEntry[]; code: string; trailingEnd?: boolean; artifact?: { maxFiles?: number; maxExpandedBytes?: number } }> = [
+      { label: "路径穿越", entries: [{ name: "../evil.txt", content: "x" }], code: "invalid_archive" },
+      { label: "绝对路径", entries: [{ name: "/abs.txt", content: "x" }], code: "invalid_archive" },
+      { label: "越界符号链接", entries: [{ name: "link", type: "symlink", linkname: "../../outside" }], code: "invalid_archive" },
+      { label: "经符号链接写入", entries: [{ name: "link", type: "symlink", linkname: "sub" }, { name: "link/evil.txt", content: "x" }], code: "invalid_archive" },
+      { label: "硬链接", entries: [{ name: "bin/git", content: "x" }, { name: "alias", type: "hardlink", linkname: "bin/git" }], code: "invalid_archive" },
+      { label: "缺结束块", entries: [{ name: "bin/git", content: "x" }], code: "invalid_archive", trailingEnd: false },
+      { label: "文件数超限", entries: [{ name: "a", content: "1" }, { name: "b", content: "2" }, { name: "c", content: "3" }], code: "size_limit", artifact: { maxFiles: 2 } },
+      { label: "解压总量超限", entries: [{ name: "bin/git", content: "x".repeat(2048) }], code: "size_limit", artifact: { maxExpandedBytes: 1024 } },
+    ];
+    for (const [index, item] of cases.entries()) {
+      const escrow = join(dir, `case-${index}`);
+      const tgz = makeTarGz(item.entries, { trailingEnd: item.trailingEnd });
+      const manifest = baseManifest(tgz, item.artifact);
+      const manager = new ToolboxManager({
+        root: join(escrow, "tools"),
+        platform: "test",
+        arch: "x64",
+        manifests: { git: manifest, ffmpeg: null },
+        fetchImpl: fakeZipFetch(tgz),
+        verify: false,
+      });
+      await manager.init();
+      const started = manager.install("git");
+      assert.equal(started.started, true, item.label);
+      const done = await manager.wait("git");
+      assert.equal(done.phase, "error", `${item.label} 应安装失败`);
+      assert.equal(done.error?.code, item.code, `${item.label} 错误码`);
+      assert.equal(done.installed, false, item.label);
+      assert.equal(existsSync(join(escrow, "evil.txt")), false, `${item.label} 不应写出临时目录`);
+      assert.equal(existsSync(join(escrow, "tools", "git")), false, `${item.label} 不应留下正式安装`);
+      assert.equal(existsSync(join(escrow, "tools", ".tmp")), false, `${item.label} 应清理临时目录`);
+      await manager.close();
+    }
+    assert.equal(existsSync(join(dir, "outside")), false);
+  });
 });
 
 /* ================================ ZIP 构造与 crc32 自检 ================================ */
@@ -237,7 +441,7 @@ test("工具管理：选择性 ZIP 安装 → 校验落盘/记录/解析优先�
     assert.equal(state.tools[0].supported, true);
     assert.equal(state.tools[0].installed, false);
     assert.equal(state.tools[1].supported, false);
-    assert.deepEqual(state.tools[1].supportedPlatforms, ["win32-x64"]);
+    assert.deepEqual(state.tools[1].supportedPlatforms, ["win32-x64", "linux-x64", "linux-arm64"]);
 
     const started = manager.install("ffmpeg");
     assert.equal(started.started, true);

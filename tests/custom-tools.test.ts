@@ -214,7 +214,7 @@ test("自定义工具上传：ZIP 自动识别可执行文件（含 ffprobe）�
     const gitState = gitManager.status().tools.find((tool) => tool.id === "git")!;
     assert.equal(gitState.installed, true);
     assert.equal(gitState.installedSource, "custom");
-    assert.equal(gitState.supported, false, "linux 没有固定清单，但自定义 git 仍可用");
+    assert.equal(gitState.supported, true, "linux 有固定清单时自定义 git 仍优先可用");
     const gitResolved = resolveGitExecutable("", { root: gitRoot, platform: "linux", arch: "x64" });
     assert.equal(gitResolved.source, "managed");
     assert.equal(gitResolved.path, join(customToolInstallDir("git", "2.50-custom", "linux", "x64", gitRoot), "git"));

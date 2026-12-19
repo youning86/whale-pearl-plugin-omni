@@ -10,7 +10,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { PassThrough, Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -345,6 +345,325 @@ async function extractZipArtifact(
     remaining -= size;
   }
   return { files, bytes };
+}
+
+/* ================================ tar.gz 安全解压（常规文件 / 目录 / 内部相对符号链接） ================================ */
+
+class TarByteReader {
+  private readonly queue: Buffer[] = [];
+  private queued = 0;
+  private ended = false;
+  private readonly iterator: AsyncIterator<unknown>;
+
+  constructor(stream: Readable) {
+    this.iterator = (stream as any)[Symbol.asyncIterator]();
+  }
+
+  /** 读取恰好 n 字节；流提前结束返回 null。 */
+  async take(n: number): Promise<Buffer | null> {
+    if (n === 0) return Buffer.alloc(0);
+    while (this.queued < n && !this.ended) {
+      const next = await this.iterator.next();
+      if (next.done) {
+        this.ended = true;
+        break;
+      }
+      const buf = Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value as any);
+      if (buf.length > 0) {
+        this.queue.push(buf);
+        this.queued += buf.length;
+      }
+    }
+    if (this.queued < n) return null;
+    const first = this.queue[0];
+    if (first.length >= n) {
+      const out = first.subarray(0, n);
+      if (first.length === n) this.queue.shift();
+      else this.queue[0] = first.subarray(n);
+      this.queued -= n;
+      return out;
+    }
+    const out = Buffer.allocUnsafe(n);
+    let offset = 0;
+    while (offset < n) {
+      const head = this.queue[0];
+      const need = n - offset;
+      if (head.length <= need) {
+        head.copy(out, offset);
+        offset += head.length;
+        this.queue.shift();
+        this.queued -= head.length;
+      } else {
+        head.copy(out, offset, 0, need);
+        this.queue[0] = head.subarray(need);
+        this.queued -= need;
+        offset += need;
+      }
+    }
+    return out;
+  }
+
+  async skip(n: number): Promise<void> {
+    let remaining = n;
+    while (remaining > 0) {
+      const chunk = await this.take(Math.min(remaining, 64 * 1024));
+      if (!chunk) fail("invalid_archive", "tar 归档被截断。");
+      remaining -= chunk.length;
+    }
+  }
+}
+
+function tarFieldString(field: Buffer): string {
+  const end = field.indexOf(0);
+  return (end >= 0 ? field.subarray(0, end) : field).toString("utf8");
+}
+
+function parseTarNumber(field: Buffer): number | null {
+  if (field.length > 0 && (field[0] & 0x80) !== 0) {
+    if ((field[0] & 0x40) !== 0) return null; // 负数
+    let value = field[0] & 0x3f;
+    for (let i = 1; i < field.length; i += 1) {
+      value = value * 256 + field[i];
+      if (!Number.isSafeInteger(value)) return null;
+    }
+    return value;
+  }
+  const text = field.toString("latin1").replace(/\0.*$/, "").trim();
+  if (!text) return 0;
+  if (!/^[0-7]+$/.test(text)) return null;
+  const value = Number.parseInt(text, 8);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function parsePaxRecords(data: Buffer): Record<string, string> {
+  const out: Record<string, string> = {};
+  let offset = 0;
+  while (offset < data.length) {
+    const space = data.indexOf(0x20, offset);
+    if (space < 0) fail("invalid_archive", "tar pax 扩展头无效。");
+    const lenText = data.subarray(offset, space).toString("latin1");
+    if (!/^[0-9]+$/.test(lenText)) fail("invalid_archive", "tar pax 扩展头无效。");
+    const len = Number.parseInt(lenText, 10);
+    if (!Number.isSafeInteger(len) || len <= space - offset + 1 || offset + len > data.length) fail("invalid_archive", "tar pax 扩展头无效。");
+    const record = data.subarray(space + 1, offset + len).toString("utf8").replace(/\n$/, "");
+    const eq = record.indexOf("=");
+    if (eq > 0) out[record.slice(0, eq)] = record.slice(eq + 1);
+    offset += len;
+  }
+  return out;
+}
+
+function tarEntryPath(raw: string, label: string): { rel: string; parts: string[] } {
+  if (!raw || raw.includes("\0") || raw.includes("\\") || raw.startsWith("/") || /^[A-Za-z]:/.test(raw)) {
+    fail("invalid_archive", `${label} 路径无效。`);
+  }
+  const parts: string[] = [];
+  for (const part of raw.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") fail("invalid_archive", `${label} 路径包含越界片段。`);
+    parts.push(part);
+  }
+  if (!parts.length) return { rel: "", parts: [] };
+  const rel = parts.join("/");
+  safeRelativeParts(rel, label);
+  return { rel, parts };
+}
+
+function tarSymlinkTarget(entryParts: string[], rawTarget: string, label: string): void {
+  if (!rawTarget || rawTarget.includes("\0") || rawTarget.includes("\\") || rawTarget.startsWith("/") || /^[A-Za-z]:/.test(rawTarget)) {
+    fail("invalid_archive", `${label} 符号链接目标无效。`);
+  }
+  const resolved = entryParts.slice(0, -1);
+  for (const part of rawTarget.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!resolved.length) fail("invalid_archive", `${label} 符号链接目标越界。`);
+      resolved.pop();
+    } else {
+      resolved.push(part);
+    }
+  }
+  if (!resolved.length) fail("invalid_archive", `${label} 符号链接目标无效。`);
+  safeRelativeParts(resolved.join("/"), label);
+}
+
+async function extractTarGzipArtifact(
+  tarPath: string,
+  jobDir: string,
+  artifact: Extract<ToolArtifact, { kind: "tar-gzip" }>,
+  signal: AbortSignal,
+): Promise<{ files: number; bytes: number }> {
+  const info = await lstat(tarPath);
+  if (!info.isFile() || info.isSymbolicLink()) fail("invalid_archive", "压缩包文件无效。");
+  const source = createReadStream(tarPath);
+  const gunzip = createGunzip();
+  const onAbort = () => {
+    source.destroy();
+    gunzip.destroy();
+  };
+  if (signal.aborted) fail("cancelled", "已取消。");
+  signal.addEventListener("abort", onAbort, { once: true });
+  source.on("error", (error) => gunzip.destroy(error));
+  source.pipe(gunzip);
+  const reader = new TarByteReader(gunzip);
+  const seen = new Set<string>();
+  const symlinkPaths = new Set<string>();
+  let pendingName: string | undefined;
+  let pendingLink: string | undefined;
+  let pendingPax: Record<string, string> = {};
+  let files = 0;
+  let bytes = 0;
+
+  const skipPadding = async (size: number) => {
+    const pad = (512 - (size % 512)) % 512;
+    if (pad) await reader.skip(pad);
+  };
+
+  const readSmallData = async (size: number): Promise<Buffer> => {
+    if (size > 1024 * 1024) fail("invalid_archive", "tar 扩展头过大。");
+    const out = Buffer.allocUnsafe(size);
+    let offset = 0;
+    while (offset < size) {
+      const chunk = await reader.take(size - offset);
+      if (!chunk) fail("invalid_archive", "tar 归档被截断。");
+      chunk.copy(out, offset);
+      offset += chunk.length;
+    }
+    await skipPadding(size);
+    return out;
+  };
+
+  const checkAncestors = (parts: string[], label: string) => {
+    for (let i = 1; i < parts.length; i += 1) {
+      if (symlinkPaths.has(parts.slice(0, i).join("/"))) {
+        fail("invalid_archive", `${label} 路径经过符号链接，拒绝写入。`);
+      }
+    }
+  };
+
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const header = await reader.take(512);
+      if (!header) fail("invalid_archive", "tar 归档被截断或缺少结束块。");
+      if (header.every((byte) => byte === 0)) break;
+      const storedChecksum = parseTarNumber(header.subarray(148, 156));
+      if (storedChecksum === null) fail("invalid_archive", "tar 文件头校验和无效。");
+      let checksum = 0;
+      for (let i = 0; i < 512; i += 1) checksum += i >= 148 && i < 156 ? 0x20 : header[i];
+      if (checksum !== storedChecksum) fail("invalid_archive", "tar 文件头校验失败。");
+
+      const type = String.fromCharCode(header[156] || 0x30);
+      const mode = parseTarNumber(header.subarray(100, 108)) ?? 0o644;
+      let size: number;
+      if (pendingPax.size !== undefined) {
+        if (!/^[0-9]+$/.test(pendingPax.size)) fail("invalid_archive", "tar pax 文件大小无效。");
+        size = Number.parseInt(pendingPax.size, 10);
+        if (!Number.isSafeInteger(size)) fail("invalid_archive", "tar pax 文件大小无效。");
+      } else {
+        const parsedSize = parseTarNumber(header.subarray(124, 136));
+        if (parsedSize === null) fail("invalid_archive", "tar 文件大小无效。");
+        size = parsedSize;
+      }
+
+      if (type === "L" || type === "K" || type === "x" || type === "g") {
+        const data = await readSmallData(size);
+        if (type === "L") pendingName = tarFieldString(data);
+        else if (type === "K") pendingLink = tarFieldString(data);
+        else if (type === "x") pendingPax = { ...pendingPax, ...parsePaxRecords(data) };
+        continue;
+      }
+
+      const prefix = tarFieldString(header.subarray(345, 500));
+      const rawName = pendingPax.path ?? pendingName ?? (prefix ? `${prefix}/${tarFieldString(header.subarray(0, 100))}` : tarFieldString(header.subarray(0, 100)));
+      const rawLink = pendingPax.linkpath ?? pendingLink ?? tarFieldString(header.subarray(157, 257));
+      pendingName = undefined;
+      pendingLink = undefined;
+      pendingPax = {};
+
+      const { rel, parts } = tarEntryPath(rawName, "tar 成员");
+      const label = rel || rawName || ".";
+      if (type === "5") {
+        if (rel) {
+          checkAncestors(parts, label);
+          const dest = safeDest(jobDir, rel);
+          try {
+            await mkdir(dest, { recursive: true });
+          } catch {
+            fail("invalid_archive", `无法创建目录：${label}`);
+          }
+        }
+        if (size > 0) await readSmallData(size);
+        continue;
+      }
+      if (type === "0" || type === "7") {
+        if (!rel) fail("invalid_archive", "tar 成员路径为空。");
+        checkAncestors(parts, label);
+        if (files + 1 > artifact.maxFiles) fail("size_limit", "tar 归档文件数量超过上限。");
+        if (bytes + size > artifact.maxExpandedBytes) fail("size_limit", "tar 归档解压总量超过上限。");
+        const dest = safeDest(jobDir, rel);
+        if (seen.has(rel)) fail("invalid_archive", "tar 归档包含重复成员。");
+        const existing = await lstat(dest).catch(() => null);
+        if (existing) fail("invalid_archive", "tar 归档包含重复成员。");
+        seen.add(rel);
+        await mkdir(dirname(dest), { recursive: true });
+        const fileMode = (mode & 0o111) !== 0 ? 0o755 : 0o644;
+        const handle = await open(dest, "wx", fileMode);
+        try {
+          let remaining = size;
+          while (remaining > 0) {
+            signal.throwIfAborted();
+            const chunk = await reader.take(Math.min(remaining, 64 * 1024));
+            if (!chunk) fail("invalid_archive", `tar 归档被截断：${label}`);
+            let written = 0;
+            while (written < chunk.length) {
+              const res = await handle.write(chunk, written, chunk.length - written);
+              written += res.bytesWritten;
+            }
+            remaining -= chunk.length;
+          }
+        } finally {
+          await handle.close().catch(() => undefined);
+        }
+        await skipPadding(size);
+        files += 1;
+        bytes += size;
+        continue;
+      }
+      if (type === "2") {
+        if (!rel) fail("invalid_archive", "tar 符号链接路径为空。");
+        checkAncestors(parts, label);
+        tarSymlinkTarget(parts, rawLink, label);
+        if (files + 1 > artifact.maxFiles) fail("size_limit", "tar 归档文件数量超过上限。");
+        if (seen.has(rel)) fail("invalid_archive", "tar 归档包含重复成员。");
+        const dest = safeDest(jobDir, rel);
+        const existing = await lstat(dest).catch(() => null);
+        if (existing) fail("invalid_archive", "tar 归档包含重复成员。");
+        await mkdir(dirname(dest), { recursive: true });
+        try {
+          await symlink(rawLink, dest);
+        } catch {
+          fail("invalid_archive", `无法创建符号链接：${label}`);
+        }
+        seen.add(rel);
+        symlinkPaths.add(rel);
+        files += 1;
+        if (size > 0) await readSmallData(size);
+        continue;
+      }
+      fail("invalid_archive", `tar 归档包含不支持的条目类型：${type}`);
+    }
+    signal.throwIfAborted();
+    return { files, bytes };
+  } catch (error) {
+    if (signal.aborted) fail("cancelled", "已取消。");
+    if (error instanceof ToolboxError) throw error;
+    fail("invalid_archive", "tar.gz 解压失败：" + messageOf(error));
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+    source.destroy();
+    gunzip.destroy();
+  }
 }
 
 /* ================================ 下载与提取单个产物 ================================ */
@@ -1629,6 +1948,13 @@ export class ToolboxManager {
           internal.phase = "extracting";
           internal.message = "正在解压并校验…";
           const extracted = await extractGzipArtifact(tempFile, jobDir, artifact, signal);
+          await rm(tempFile, { force: true });
+          files += extracted.files;
+          totalBytes += extracted.bytes;
+        } else if (artifact.kind === "tar-gzip") {
+          internal.phase = "extracting";
+          internal.message = "正在解压并校验…";
+          const extracted = await extractTarGzipArtifact(tempFile, jobDir, artifact, signal);
           await rm(tempFile, { force: true });
           files += extracted.files;
           totalBytes += extracted.bytes;

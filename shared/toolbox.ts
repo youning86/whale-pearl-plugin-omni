@@ -285,6 +285,17 @@ export type ToolArtifact =
       bytes?: number;
       maxBytes: number;
       file: string;
+    }
+  | {
+      kind: "tar-gzip";
+      url: string;
+      sha256: string;
+      bytes?: number;
+      maxBytes: number;
+      maxExpandedBytes: number;
+      maxFiles: number;
+      /** 只支持全量安全解压（普通文件 / 目录 / 指向归档内部的相对符号链接）。 */
+      extract: "all";
     };
 
 export type ToolExecutableSpec = { file: string; bytes?: number; sha256?: string };
@@ -402,7 +413,63 @@ const GIT_WIN32_X64: ToolManifest = {
   verify: { args: ["--version"], pattern: "^git version 2\\.48\\.1" },
 };
 
-export const TOOL_MANIFESTS: ToolManifest[] = [FFMPEG_WIN32_X64, FFMPEG_LINUX_X64, GIT_WIN32_X64];
+const GIT_LINUX_X64: ToolManifest = {
+  id: "git",
+  name: "Git（Linux 静态版）",
+  version: "2.56.1",
+  platform: "linux",
+  arch: "x64",
+  license: "GPL-2.0-only",
+  source: "https://github.com/0ploy/zdev-static-tools/releases/tag/git-2.56.1-4",
+  homepage: "https://git-scm.com/",
+  notes: ["来自 zdev-static-tools 的 linux-amd64 musl 静态构建（客户端版，含 HTTPS 支持与模板）；解压为 bin/git + libexec/git-core + share，不随插件预置，需在「工具管理」页面点击安装。"],
+  artifacts: [
+    {
+      kind: "tar-gzip",
+      url: "https://github.com/0ploy/zdev-static-tools/releases/download/git-2.56.1-4/git-linux-amd64.tar.gz",
+      sha256: "c784ec9a09dc9814ac2eb0441265604788674c14c8e37a4f9c6ee4d22e75880e",
+      bytes: 7334933,
+      maxBytes: 16 * 1024 * 1024,
+      maxExpandedBytes: 64 * 1024 * 1024,
+      maxFiles: 400,
+      extract: "all",
+    },
+  ],
+  executables: {
+    git: { file: "bin/git", bytes: 4742368, sha256: "d45c058dea280661de8d6824bf837364a94c4b807447b01a0c80199c1e0f1df3" },
+  },
+  verify: { args: ["--version"], pattern: "^git version 2\\.56\\.1" },
+};
+
+const GIT_LINUX_ARM64: ToolManifest = {
+  id: "git",
+  name: "Git（Linux 静态版）",
+  version: "2.56.1",
+  platform: "linux",
+  arch: "arm64",
+  license: "GPL-2.0-only",
+  source: "https://github.com/0ploy/zdev-static-tools/releases/tag/git-2.56.1-4",
+  homepage: "https://git-scm.com/",
+  notes: ["来自 zdev-static-tools 的 linux-arm64 musl 静态构建（客户端版，含 HTTPS 支持与模板）；解压为 bin/git + libexec/git-core + share，不随插件预置，需在「工具管理」页面点击安装。"],
+  artifacts: [
+    {
+      kind: "tar-gzip",
+      url: "https://github.com/0ploy/zdev-static-tools/releases/download/git-2.56.1-4/git-linux-arm64.tar.gz",
+      sha256: "e92f4b172ac540bfbe417792279522ea6c2b42b779f4e116a8f9af7d7b69b4f5",
+      bytes: 7083957,
+      maxBytes: 16 * 1024 * 1024,
+      maxExpandedBytes: 64 * 1024 * 1024,
+      maxFiles: 400,
+      extract: "all",
+    },
+  ],
+  executables: {
+    git: { file: "bin/git", bytes: 4471000, sha256: "57b0b620ef71a560a64e84af8817e9cc0c85b310b9e9c702517fefeff5729ec2" },
+  },
+  verify: { args: ["--version"], pattern: "^git version 2\\.56\\.1" },
+};
+
+export const TOOL_MANIFESTS: ToolManifest[] = [FFMPEG_WIN32_X64, FFMPEG_LINUX_X64, GIT_WIN32_X64, GIT_LINUX_X64, GIT_LINUX_ARM64];
 
 export function platformKey(platform: string = process.platform, arch: string = process.arch): string {
   return `${platform}-${arch}`;
