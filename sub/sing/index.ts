@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
-/** 唱歌子插件（we 说 的派生插件）：调用远程唱歌 API，可经 SnowLuma 作为 QQ 语音发出。 */
+/** 唱歌子插件（「说」的派生插件）：调用远程唱歌 API，把音频保存到工作区 audio/ 并返回路径，供 agent 或其它工具调用。 */
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { PluginContext, ToolDefinitionLike } from "../../shared/context.ts";
@@ -13,7 +13,6 @@ import { normalizeSingConfig, synthesizeSing, SING_DEFAULTS, parseExtraJson, typ
 
 const BASE = "/plugins/omni/sing/";
 const CONFIG_FILE = "config.json";
-const PEER = /^(private|group):\d{1,20}(:\d{1,20})?$/;
 
 const FIELDS: SubField[] = [
   { key: "enabled", label: "启用唱歌子插件", type: "checkbox", hint: "主插件的「说」功能禁用时，本子插件也会自动隐藏工具。" },
@@ -27,8 +26,6 @@ const FIELDS: SubField[] = [
   { key: "format", label: "音频格式", type: "text", placeholder: "wav" },
   { key: "maxChars", label: "歌词/文本最大字符数", type: "number", min: 20, max: 10000 },
   { key: "timeoutMs", label: "超时（毫秒）", type: "number", min: 5000, max: 600000 },
-  { key: "defaultPeer", label: "默认 QQ 发送目标", type: "text", placeholder: "private:<QQ号> 或 group:<群号>" },
-  { key: "keepAudio", label: "发送 QQ 语音时也保留音频到工作区", type: "checkbox" },
   { key: "extraJson", label: "额外请求字段（JSON 对象，可选）", type: "textarea", placeholder: '{"guidance_scale": 7, "lyrics": "..."}', hint: "合并进自定义请求体，可覆盖/补充远程接口需要的字段。" },
 ];
 
@@ -68,7 +65,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
   const tool: ToolDefinitionLike = {
     name: "omni_sing",
     description:
-      "说 · 唱歌子插件：调用配置的远程唱歌/歌声合成 API，把歌词或文本合成歌声。传 peer 或配置了默认目标时经 SnowLuma 作为 QQ 语音发出；否则保存音频到工作区 audio/ 并返回路径。",
+      "说 · 唱歌子插件：调用配置的远程唱歌/歌声合成 API，把歌词或文本合成歌声，保存到工作区 audio/sing-*.wav 并返回路径、MIME、字节数与时长，供 agent 或其它工具调用。",
     schema: {
       type: "object",
       properties: {
@@ -76,7 +73,6 @@ export async function apply(ctx: PluginContext): Promise<void> {
         voice: { type: "string", description: "音色/声音（按远程服务要求，可选）" },
         language: { type: "string", description: "语言（可选）" },
         model: { type: "string", description: "模型名（可选）" },
-        peer: { type: "string", description: "QQ 发送目标：private:<QQ号> 或 group:<群号>；留空用默认目标" },
       },
       required: ["text"],
       additionalProperties: false,
@@ -103,46 +99,25 @@ export async function apply(ctx: PluginContext): Promise<void> {
           language: typeof args?.language === "string" && args.language.trim() ? args.language.trim() : undefined,
           model: typeof args?.model === "string" && args.model.trim() ? args.model.trim() : undefined,
         }, { signal });
-        const peer = typeof args?.peer === "string" && args.peer.trim() ? args.peer.trim() : cfg.defaultPeer;
-        const snowluma = (ctx as any).get("snowluma", false);
-        const canSend = Boolean(peer && snowluma?.sendMediaToPeer);
-        let messageId = "";
-        if (peer && !PEER.test(peer)) return { status: "error", error: "peer 格式无效，应为 private:<QQ号> 或 group:<群号>" };
-        if (peer && !canSend) return { status: "error", error: "SnowLuma 插件未接入或不可用，无法发送 QQ 语音" };
-        if (canSend) {
-          const receipt = await snowluma.sendMediaToPeer({
-            peer,
-            sender: String(session?.sender ?? ""),
-            replyPeer: String(session?.peer ?? ""),
-            actionId: "omni-sing-" + audio.base64.slice(0, 16) + "-" + audio.bytes,
-            parts: [{ type: "voice", mime: audio.mime, base64: audio.base64 }],
-          }, { signal });
-          messageId = receipt?.messageId ?? "";
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        const suffix = Math.random().toString(36).slice(2, 8);
+        const target = `audio/sing-${stamp}-${suffix}.${mimeExt(audio.mime, cfg.format)}`;
+        let fullPath: string;
+        let relativePath: string;
+        if (parent?.resolveWorkspacePath) {
+          const resolved = await parent.resolveWorkspacePath(target);
+          fullPath = resolved.full;
+          relativePath = resolved.relativePath;
+        } else {
+          throw new Error("缺少父插件 omni 服务，无法解析工作区路径");
         }
-        let savedPath = "";
-        if (!canSend || cfg.keepAudio) {
-          const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-          const suffix = Math.random().toString(36).slice(2, 8);
-          const target = `audio/sing-${stamp}-${suffix}.${mimeExt(audio.mime, cfg.format)}`;
-          let fullPath: string;
-          let relativePath: string;
-          if (parent?.resolveWorkspacePath) {
-            const resolved = await parent.resolveWorkspacePath(target);
-            fullPath = resolved.full;
-            relativePath = resolved.relativePath;
-          } else {
-            throw new Error("缺少父插件 omni 服务，无法解析工作区路径");
-          }
-          await mkdir(dirname(fullPath), { recursive: true });
-          await writeFile(fullPath, Buffer.from(audio.base64, "base64"));
-          savedPath = relativePath;
-        }
+        await mkdir(dirname(fullPath), { recursive: true });
+        await writeFile(fullPath, Buffer.from(audio.base64, "base64"));
         const info = wavInfo(new Uint8Array(Buffer.from(audio.base64, "base64")));
         return {
           status: "ok",
-          mode: canSend ? "voice" : "file",
-          ...(canSend ? { peer, messageId } : {}),
-          ...(savedPath ? { path: savedPath } : {}),
+          mode: "file",
+          path: relativePath,
           engine: audio.engine,
           style: audio.style,
           voice: audio.voice,

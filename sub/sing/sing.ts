@@ -19,8 +19,6 @@ export type SingConfig = {
   format: string;
   timeoutMs: number;
   maxChars: number;
-  defaultPeer: string;
-  keepAudio: boolean;
   extraJson: string;
 };
 
@@ -36,8 +34,6 @@ export const SING_DEFAULTS: SingConfig = {
   format: "wav",
   timeoutMs: 180000,
   maxChars: 1000,
-  defaultPeer: "",
-  keepAudio: false,
   extraJson: "",
 };
 
@@ -48,7 +44,6 @@ export function normalizeSingConfig(raw: unknown): SingConfig {
   const defaultPath = style === "openai" ? "/v1/audio/speech" : "/v1/audio/singing";
   let path = rawPath || defaultPath;
   if (!/^https?:\/\//i.test(path) && !path.startsWith("/")) path = "/" + path;
-  const peer = text(source.defaultPeer, "", 40).trim();
   const format = text(source.format, "wav", 20).trim().toLowerCase() || "wav";
   return {
     enabled: bool(source.enabled, SING_DEFAULTS.enabled),
@@ -62,8 +57,6 @@ export function normalizeSingConfig(raw: unknown): SingConfig {
     format,
     timeoutMs: whole(source.timeoutMs, SING_DEFAULTS.timeoutMs, 5000, 600000),
     maxChars: whole(source.maxChars, SING_DEFAULTS.maxChars, 20, 10000),
-    defaultPeer: /^(private|group):\d{1,20}(:\d{1,20})?$/.test(peer) ? peer : "",
-    keepAudio: bool(source.keepAudio, SING_DEFAULTS.keepAudio),
     extraJson: text(source.extraJson, "", 8000),
   };
 }

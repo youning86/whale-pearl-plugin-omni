@@ -108,8 +108,6 @@ test("唱歌子插件：注册/停用工具，设置页不回显密钥，留空�
       format: "wav",
       maxChars: 500,
       timeoutMs: 60000,
-      defaultPeer: "",
-      keepAudio: false,
       extraJson: '{"style":"pop"}',
     });
     assert.equal(res.status, 200);
@@ -128,14 +126,14 @@ test("唱歌子插件：注册/停用工具，设置页不回显密钥，留空�
     assert.equal(JSON.stringify(statusRes.json()).includes("sing-secret"), false);
 
     // clear_apiKey 清除
-    res = await callHandler(api, { enabled: true, style: "openai", baseUrl: "http://sing.lan:8002", apiKey: "", path: "/v1/audio/speech", clear_apiKey: true, model: "sing-v1", voice: "alto", language: "zh", format: "wav", maxChars: 500, timeoutMs: 60000, defaultPeer: "", keepAudio: false, extraJson: "" });
+    res = await callHandler(api, { enabled: true, style: "openai", baseUrl: "http://sing.lan:8002", apiKey: "", path: "/v1/audio/speech", clear_apiKey: true, model: "sing-v1", voice: "alto", language: "zh", format: "wav", maxChars: 500, timeoutMs: 60000, extraJson: "" });
     assert.equal(res.status, 200);
     assert.equal(h.configs.get("config.json").apiKey, "");
     assert.equal("clear_apiKey" in h.configs.get("config.json"), false);
 
     // 停用子插件：工具卸载，旧引用调用返回已停用
     const oldTool = h.tools.get("omni_sing");
-    res = await callHandler(api, { enabled: false, style: "openai", baseUrl: "http://sing.lan:8002", apiKey: "", path: "/v1/audio/speech", model: "sing-v1", voice: "alto", language: "zh", format: "wav", maxChars: 500, timeoutMs: 60000, defaultPeer: "", keepAudio: false, extraJson: "" });
+    res = await callHandler(api, { enabled: false, style: "openai", baseUrl: "http://sing.lan:8002", apiKey: "", path: "/v1/audio/speech", model: "sing-v1", voice: "alto", language: "zh", format: "wav", maxChars: 500, timeoutMs: 60000, extraJson: "" });
     assert.equal(res.status, 200);
     assert.equal(h.tools.has("omni_sing"), false);
     const disabled = await oldTool.run({ text: "唱" });
@@ -145,7 +143,7 @@ test("唱歌子插件：注册/停用工具，设置页不回显密钥，留空�
     assertEnabledUnderTitle(pageDisabled.body, { title: "唱歌（omni/sing）", label: "启用唱歌子插件", checked: false });
 
     // 非法 extraJson 保存失败（400）
-    const bad = await callHandler(api, { enabled: true, style: "custom", baseUrl: "http://sing.lan:8001", apiKey: "", path: "/v1/audio/singing", model: "", voice: "", language: "zh", format: "wav", maxChars: 500, timeoutMs: 60000, defaultPeer: "", keepAudio: false, extraJson: "{oops" });
+    const bad = await callHandler(api, { enabled: true, style: "custom", baseUrl: "http://sing.lan:8001", apiKey: "", path: "/v1/audio/singing", model: "", voice: "", language: "zh", format: "wav", maxChars: 500, timeoutMs: 60000, extraJson: "{oops" });
     assert.equal(bad.status, 400);
     assert.equal(bad.json().ok, false);
     assert.match(bad.json().error, /extraJson/);
@@ -153,7 +151,7 @@ test("唱歌子插件：注册/停用工具，设置页不回显密钥，留空�
     assert.equal(h.configs.get("config.json").enabled, false, "保存失败不应改动已保存配置");
 
     // 重新合法启用
-    res = await callHandler(api, { enabled: true, style: "custom", baseUrl: "http://sing.lan:8001", apiKey: "", path: "/v1/audio/singing", model: "", voice: "", language: "zh", format: "wav", maxChars: 500, timeoutMs: 60000, defaultPeer: "", keepAudio: false, extraJson: "" });
+    res = await callHandler(api, { enabled: true, style: "custom", baseUrl: "http://sing.lan:8001", apiKey: "", path: "/v1/audio/singing", model: "", voice: "", language: "zh", format: "wav", maxChars: 500, timeoutMs: 60000, extraJson: "" });
     assert.equal(res.status, 200);
     assert.equal(h.tools.has("omni_sing"), true);
 
@@ -189,7 +187,7 @@ test("唱歌子插件：初始时父插件「说」已禁用则不注册工具",
   }
 });
 
-test("唱歌工具端到端：调用远程自定义接口保存音频；SnowLuma 可发 QQ 语音；peer 校验", async () => {
+test("唱歌工具端到端：调用远程自定义接口始终保存音频到工作区，不自动发送 QQ，也不再暴露 peer/QQ 设置", async () => {
   await withServer((req, body, res) => {
     if (req.url === "/v1/audio/singing" && req.method === "POST") {
       if (req.headers.authorization !== "Bearer sing-key") {
@@ -216,6 +214,7 @@ test("唱歌工具端到端：调用远程自定义接口保存音频；SnowLuma
             baseUrl,
             apiKey: "sing-key",
             path: "/v1/audio/singing",
+            // 旧字段应被忽略
             defaultPeer: "private:55555",
             keepAudio: false,
           },
@@ -232,54 +231,40 @@ test("唱歌工具端到端：调用远程自定义接口保存音频；SnowLuma
       });
       await applySing(h.ctx);
       const tool = h.tools.get("omni_sing");
+      assert.equal("peer" in tool.schema.properties, false, "唱歌工具不再暴露 QQ 目标参数");
+      assert.equal("defaultPeer" in h.configs.get("config.json"), true, "旧配置文件在保存前保持原样");
 
-      // 1) 指定 peer → 发 QQ 语音，不落盘
+      // 旧调用即使仍传 peer，也只保存音频文件，不调用 SnowLuma
       const voice = await tool.run(
         { text: "唱一首歌", voice: "soprano", peer: "private:88888" },
         { peer: "group:66666", sender: "private:77777" },
       );
       assert.equal(voice.status, "ok");
-      assert.equal(voice.mode, "voice");
-      assert.equal(voice.peer, "private:88888");
-      assert.equal(voice.messageId, "sing-msg-1");
+      assert.equal(voice.mode, "file");
       assert.equal(voice.engine, "sing");
       assert.equal(voice.style, "custom");
-      assert.equal(voice.path, undefined);
-      assert.equal(sent.length, 1);
-      assert.equal(sent[0].peer, "private:88888");
-      assert.equal(sent[0].replyPeer, "group:66666");
-      assert.equal(sent[0].sender, "private:77777");
-      assert.equal(sent[0].parts[0].type, "voice");
-      assert.ok(sent[0].actionId.startsWith("omni-sing-"));
-
-      // 2) 不传 peer 时用默认目标；无 SnowLuma 时（换一个无 snowluma 的上下文）存文件
-      const h2 = makeCtx({
-        configs: {
-          "config.json": { enabled: true, style: "custom", baseUrl, apiKey: "sing-key", path: "/v1/audio/singing", defaultPeer: "", keepAudio: false },
-        },
-        services: { omni: service },
-      });
-      await applySing(h2.ctx);
-      const fileTool = h2.tools.get("omni_sing");
-      const file = await fileTool.run({ text: "存成文件" });
-      assert.equal(file.status, "ok");
-      assert.equal(file.mode, "file");
-      assert.match(file.path, /^audio\/sing-.*\.wav$/);
-      assert.ok(file.bytes > 44);
-      const bytes = await readFile(join(dir, file.path));
+      assert.equal("peer" in voice, false);
+      assert.equal("messageId" in voice, false);
+      assert.match(voice.path, /^audio\/sing-.*\.wav$/);
+      assert.ok(voice.bytes > 44);
+      assert.equal(sent.length, 0, "不应自动发送 QQ 语音");
+      const bytes = await readFile(join(dir, voice.path));
       assert.equal(bytes.subarray(0, 4).toString("latin1"), "RIFF");
 
-      const badPeer = await fileTool.run({ text: "x", peer: "bad-peer" });
-      assert.equal(badPeer.status, "error");
-      assert.match(badPeer.error, /peer 格式无效/);
-      const noSnowluma = await fileTool.run({ text: "x", peer: "private:123" });
-      assert.equal(noSnowluma.status, "error");
-      assert.match(noSnowluma.error, /SnowLuma/);
-      const emptyText = await fileTool.run({ text: "   " });
+      const second = await tool.run({ text: "再唱一首" });
+      assert.equal(second.status, "ok");
+      assert.equal(second.mode, "file");
+      assert.match(second.path, /^audio\/sing-.*\.wav$/);
+
+      // 页面与配置不再包含 QQ 默认目标 / 保留音频字段
+      const page = await callHandler(h.pages.get("/plugins/omni/sing/")!.handler);
+      assert.equal(page.body.includes('id="f_defaultPeer"'), false);
+      assert.equal(page.body.includes('id="f_keepAudio"'), false);
+      assert.equal(page.body.includes("默认 QQ 发送目标"), false);
+      const emptyText = await tool.run({ text: "   " });
       assert.equal(emptyText.status, "error");
       assert.match(emptyText.error, /没有要唱的内容/);
       h.dispose();
-      h2.dispose();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

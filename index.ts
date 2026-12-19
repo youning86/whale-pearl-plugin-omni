@@ -176,7 +176,6 @@ export async function apply(ctx: PluginContext): Promise<void> {
     read,
     nativeReadAvailable: () => typeof (ctx.tools as any).registerMultimodal === "function",
     mediaSummary: () => mediaStore.summary(),
-    snowluma: () => (ctx as any).get("snowluma", false),
   };
 
   toolsApi = registerOmniTools(ctx, deps, currentScope);
@@ -298,7 +297,6 @@ export async function apply(ctx: PluginContext): Promise<void> {
   const snapshot = async () => ({
     config: redacted(savedSettings),
     workspaceRoot: currentWorkspace(savedSettings),
-    canSendVoice: Boolean((ctx as any).get("snowluma", false)?.sendMediaToPeer),
     meta: {
       revision: savedRevision,
       appliedRevision: appliedRevision ?? null,

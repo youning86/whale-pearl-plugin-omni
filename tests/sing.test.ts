@@ -18,7 +18,7 @@ function cfg(patch: Partial<SingConfig> = {}): SingConfig {
   return { ...SING_DEFAULTS, baseUrl: "http://sing.lan:8001", ...patch };
 }
 
-test("normalizeSingConfig：默认值、地址归一化、路径补斜杠与 peer 校验", () => {
+test("normalizeSingConfig：默认值、地址归一化、路径补斜杠，旧 QQ 默认发送字段被忽略", () => {
   assert.deepEqual(normalizeSingConfig(undefined), SING_DEFAULTS);
   const custom = normalizeSingConfig({
     enabled: false,
@@ -43,9 +43,8 @@ test("normalizeSingConfig：默认值、地址归一化、路径补斜杠与 pee
   assert.equal(custom.format, "mp3");
   assert.equal(custom.timeoutMs, 5000);
   assert.equal(custom.maxChars, 10000);
-  assert.equal(custom.defaultPeer, "group:42");
-  assert.equal(custom.keepAudio, true);
-  assert.equal(normalizeSingConfig({ defaultPeer: "bad" }).defaultPeer, "");
+  assert.equal("defaultPeer" in custom, false);
+  assert.equal("keepAudio" in custom, false);
   assert.equal(normalizeSingConfig({ style: "other" }).style, "custom");
   assert.equal(normalizeSingConfig({ baseUrl: "ftp://x" }).baseUrl, "");
 });

@@ -1,10 +1,9 @@
 id: omni
 name: 听说读写
 version: 0.1.0
-description: WhaleLife「听说读写」全能插件：听（远程 ASR）、说（远程 TTS，含唱歌子插件）、读（图片/视频/PDF/文本）、写（工作区文件/Shell，含 SVG 绘画、ComfyUI 与本地 Git 仓库管理子插件），以及按需下载管理 FFmpeg/Git 的「工具管理」子插件；四大功能可各自独立启用/禁用。
+description: WhaleLife「听说读写」全能插件：听（远程 ASR）、说（远程 TTS，含唱歌子插件）、读（图片/视频/PDF/文本）、写（工作区文件/Shell，含 SVG 绘画、ComfyUI 与本地 Git 仓库管理子插件），以及按需下载/自定义管理 FFmpeg/Git 的「工具管理」子插件；四大功能可各自独立启用/禁用。
 apiVersion: "1.0.0"
 depends: [web, tools]
-optionalDepends: [snowluma]
 sub: [sing, svg, comfy, git, toolbox]
 console:
   groupChildren: true

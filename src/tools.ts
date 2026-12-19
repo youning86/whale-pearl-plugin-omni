@@ -35,7 +35,6 @@ export type Deps = {
   /** 宿主是否提供 ctx.tools.registerMultimodal（原生多模态工具注册）。 */
   nativeReadAvailable(): boolean;
   mediaSummary(): { items: number; bytes: number };
-  snowluma(): any;
 };
 
 function clipUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
@@ -97,8 +96,6 @@ const READ_TOOL_PROPERTIES: Record<string, unknown> = {
 };
 
 const READ_TOOL_SCHEMA = { type: "object", properties: READ_TOOL_PROPERTIES, additionalProperties: false };
-
-const PEER = /^(private|group):\d{1,20}(:\d{1,20})?$/;
 
 function errorResult(error: unknown): Record<string, unknown> {
   return { status: "error", error: errorMessage(error) };
@@ -225,14 +222,13 @@ export function registerOmniTools(
       return [{
         name: "omni_speak",
         description:
-          "说：调用配置的 TTS 服务（ZONOS 原生 /v2/generate、OpenAI 兼容 /v1/audio/speech 或 DeepSeek /v1/tools/tts）把文本合成语音。传 peer 或配置了默认目标时经 SnowLuma 作为 QQ 语音发出；否则保存到工作区 audio/ 并返回路径。",
+          "说：调用配置的 TTS 服务（ZONOS 原生 /v2/generate、OpenAI 兼容 /v1/audio/speech 或 DeepSeek /v1/tools/tts）把文本合成语音，保存到工作区 audio/ 并返回路径、MIME、字节数与音频时长；由调用方（agent 或其它工具）自行读取音频并决定后续发送。",
         schema: {
           type: "object",
           properties: {
             text: { type: "string", minLength: 1, description: "要说的话" },
             voice: { type: "string", description: "音色（按 TTS 服务：ZONOS 的 speaker_embedding_id、OpenAI voice 或 stella/tide）" },
             language: { type: "string", description: "语言（ZONOS 默认 cmn）" },
-            peer: { type: "string", description: "QQ 发送目标：private:<QQ号> 或 group:<群号>；留空用设置里的默认目标，没有则存文件" },
           },
           required: ["text"],
           additionalProperties: false,
@@ -250,33 +246,11 @@ export function registerOmniTools(
               voice: typeof args?.voice === "string" && args.voice.trim() ? args.voice.trim() : undefined,
               language: typeof args?.language === "string" && args.language.trim() ? args.language.trim() : undefined,
             }, signal);
-            const peer = typeof args?.peer === "string" && args.peer.trim() ? args.peer.trim() : settings.defaultPeer;
-            const snowluma = deps.snowluma();
-            const canSend = Boolean(peer && snowluma?.sendMediaToPeer);
-            let messageId = "";
-            if (peer && !PEER.test(peer)) return errorResult("peer 格式无效，应为 private:<QQ号> 或 group:<群号>");
-            if (peer && !canSend) return errorResult("SnowLuma 插件未接入或不可用，无法发送 QQ 语音");
-            if (canSend) {
-              const replyPeer = String(session?.peer ?? "");
-              const sender = String(session?.sender ?? "");
-              const receipt = await snowluma.sendMediaToPeer({
-                peer,
-                sender,
-                replyPeer,
-                actionId: "omni-tts-" + audio.base64.slice(0, 16) + "-" + audio.bytes,
-                parts: [{ type: "voice", mime: audio.mime, base64: audio.base64 }],
-              }, { signal });
-              messageId = receipt?.messageId ?? "";
-            }
-            let savedPath = "";
-            if (!canSend || settings.keepAudio) {
-              savedPath = (await saveAudioToWorkspace(settings, audio)).path;
-            }
+            const savedPath = (await saveAudioToWorkspace(settings, audio)).path;
             const info = wavInfo(new Uint8Array(Buffer.from(audio.base64, "base64")));
             return okResult({
-              mode: canSend ? "voice" : "file",
-              ...(canSend ? { peer, messageId } : {}),
-              ...(savedPath ? { path: savedPath } : {}),
+              mode: "file",
+              path: savedPath,
               engine: audio.engine,
               voice: audio.voice,
               mime: audio.mime,
@@ -534,7 +508,7 @@ export function registerOmniTools(
     // omni_status 始终可用，便于查看四项功能开关与配置。
     wanted.set("omni_status", {
       name: "omni_status",
-      description: "查看听说读写四大功能的启用状态、TTS/ASR/读模型配置摘要、工作区路径、短期媒体引用用量以及 SnowLuma 是否可发 QQ 语音。",
+      description: "查看听说读写四大功能的启用状态、TTS/ASR/读模型配置摘要、工作区路径、短期媒体引用用量与读取配置。",
       schema: { type: "object", properties: {}, additionalProperties: false },
       danger: "safe",
       async run() {
@@ -591,7 +565,6 @@ export function registerOmniTools(
           },
           media: { ...deps.mediaSummary(), ttlSeconds: current.mediaTtlSeconds, maxMiB: current.mediaMaxMiB, totalMiB: current.mediaTotalMiB },
           write: { workspaceRoot: deps.workspaceRoot(), fileReadMaxBytes: current.fileReadMaxBytes, shellTimeoutMs: current.shellTimeoutMs },
-          canSendVoice: Boolean(deps.snowluma()?.sendMediaToPeer),
           ...(warnings.length ? { warnings } : {}),
         });
       },

@@ -52,7 +52,6 @@ test("sanitize：无效地址回退、风格归一化、数值夹紧", () => {
     readMaxFrames: 99,
     workspaceRoot: "/tmp/work",
     shellTimeoutMs: 10,
-    defaultPeer: "private:12345",
   });
   assert.equal(settings.ttsStyle, "openai");
   assert.equal(settings.ttsBaseUrl, DEFAULTS.ttsBaseUrl);
@@ -65,7 +64,6 @@ test("sanitize：无效地址回退、风格归一化、数值夹紧", () => {
   assert.equal(settings.readMaxFrames, 8);
   assert.equal(settings.workspaceRoot, "/tmp/work");
   assert.equal(settings.shellTimeoutMs, 1000);
-  assert.equal(settings.defaultPeer, "private:12345");
 });
 
 test("sanitize：未知 TTS 风格回退 zonos，未知 ASR 风格回退 openai；ZONOS 是默认 ASR 风格", () => {
@@ -79,11 +77,12 @@ test("sanitize：未知 TTS 风格回退 zonos，未知 ASR 风格回退 openai�
   assert.equal(settings.asrStyle, "openai");
 });
 
-test("sanitize：非法 defaultPeer 被清空", () => {
-  assert.equal(sanitize({ defaultPeer: "qq:123" }).defaultPeer, "");
-  assert.equal(sanitize({ defaultPeer: "group:abc" }).defaultPeer, "");
-  assert.equal(sanitize({ defaultPeer: "group:123456" }).defaultPeer, "group:123456");
-  assert.equal(sanitize({ defaultPeer: "private:123:456" }).defaultPeer, "private:123:456");
+test("sanitize：旧配置的 defaultPeer / keepAudio（QQ 默认发送相关字段）被忽略", () => {
+  const settings = sanitize({ defaultPeer: "private:12345", keepAudio: true });
+  assert.equal("defaultPeer" in settings, false);
+  assert.equal("keepAudio" in settings, false);
+  assert.equal("defaultPeer" in DEFAULTS, false);
+  assert.equal("keepAudio" in DEFAULTS, false);
 });
 
 test("sanitize：未知字段被丢弃，不落入配置", () => {

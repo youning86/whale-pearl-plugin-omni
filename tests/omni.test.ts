@@ -300,7 +300,7 @@ test("设置页与配置 API：HTML 渲染、不回显密钥、留空保留密�
   assert.equal(snap.config.ttsApiKey, "");
   assert.equal("super-secret" in snap.config, false);
   assert.equal(typeof snap.workspaceRoot, "string");
-  assert.equal(snap.canSendVoice, false);
+  assert.equal("canSendVoice" in snap, false);
 
   // 重新请求页面：「说」已禁用时不勾选
   const page2 = await callHandler(h.pages.get("/plugins/omni/")!.handler);
@@ -336,7 +336,7 @@ test("omni_status：汇总四项状态与配置摘要，并提示缺失配置", 
   assert.equal(status.read.baseUrl, "(未配置)");
   assert.ok(Array.isArray(status.warnings));
   assert.ok(status.warnings.some((line: string) => line.includes("读：未配置远端多模态模型地址")));
-  assert.equal(status.canSendVoice, false);
+  assert.equal("canSendVoice" in status, false);
   assert.equal(JSON.stringify(status).includes("\"k\""), false);
   assert.equal(typeof status.write.workspaceRoot, "string");
   h.dispose();
@@ -415,7 +415,7 @@ test("读工具端到端：omni_read 读取工作区文本与 PDF（无 prompt �
   }
 });
 
-test("说工具端到端：omni_speak 调远程 TTS 保存音频到工作区；无 SnowLuma 时 peer 发送给出明确错误", async () => {
+test("说工具端到端：omni_speak 调远程 TTS 始终保存音频到工作区并返回路径，不自动发送 QQ", async () => {
   await withTtsServer(async (baseUrl, requests) => {
     const dir = await mkdtemp(join(tmpdir(), "omni-speak-"));
     try {
@@ -448,12 +448,14 @@ test("说工具端到端：omni_speak 调远程 TTS 保存音频到工作区；�
       assert.equal(saved.subarray(0, 4).toString("latin1"), "RIFF");
       assert.ok(result.bytes > 44);
 
-      const invalidPeer = await h.tools.get("omni_speak").run({ text: "hi", peer: "qq:123" });
-      assert.equal(invalidPeer.status, "error");
-      assert.match(invalidPeer.error, /peer 格式无效/);
-      const noSnowluma = await h.tools.get("omni_speak").run({ text: "hi", peer: "private:12345" });
-      assert.equal(noSnowluma.status, "error");
-      assert.match(noSnowluma.error, /SnowLuma/);
+      // 旧调用即使仍传 peer，也不会自动发送 QQ，只保存文件
+      const legacyPeer = await h.tools.get("omni_speak").run({ text: "hi", peer: "private:12345" });
+      assert.equal(legacyPeer.status, "ok");
+      assert.equal(legacyPeer.mode, "file");
+      assert.match(legacyPeer.path, /^audio\/omni-.*\.wav$/);
+      assert.equal("peer" in legacyPeer, false);
+      const schema = h.tools.get("omni_speak").schema;
+      assert.equal("peer" in schema.properties, false, "不再暴露 QQ 目标参数");
       const empty = await h.tools.get("omni_speak").run({ text: "   " });
       assert.equal(empty.status, "error");
       assert.match(empty.error, /没有要说的内容/);
@@ -464,7 +466,7 @@ test("说工具端到端：omni_speak 调远程 TTS 保存音频到工作区；�
   });
 });
 
-test("说工具：配置 SnowLuma 后可发送 QQ 语音并返回 messageId（默认不落盘，keepAudio 时保留）", async () => {
+test("说工具：即使存在旧 QQ 配置与 SnowLuma 服务也不自动发送，始终保存文件供调用方使用", async () => {
   await withTtsServer(async (baseUrl) => {
     const dir = await mkdtemp(join(tmpdir(), "omni-speak-"));
     try {
@@ -476,33 +478,39 @@ test("说工具：配置 SnowLuma 后可发送 QQ 语音并返回 messageId（�
         },
       };
       const h = makeCtx({
-        configs: { "config.json": { ...DEFAULTS, workspaceRoot: dir, ttsBaseUrl: baseUrl, defaultPeer: "private:10001" } },
+        configs: {
+          "config.json": {
+            ...DEFAULTS,
+            workspaceRoot: dir,
+            ttsBaseUrl: baseUrl,
+            // 旧版本配置里的 QQ 字段应被忽略
+            defaultPeer: "private:10001",
+            keepAudio: true,
+          },
+        },
         services: { snowluma: fakeSnowluma },
       });
       await apply(h.ctx);
       const result = await h.tools.get("omni_speak").run({ text: "语音消息" }, { peer: "group:20002", sender: "private:30003" });
       assert.equal(result.status, "ok");
-      assert.equal(result.mode, "voice");
-      assert.equal(result.peer, "private:10001");
-      assert.equal(result.messageId, "msg-1");
-      assert.equal(result.path, undefined);
-      assert.equal(sent.length, 1);
-      assert.equal(sent[0].input.peer, "private:10001");
-      assert.equal(sent[0].input.sender, "private:30003");
-      assert.equal(sent[0].input.replyPeer, "group:20002");
-      assert.equal(sent[0].input.parts[0].type, "voice");
-      assert.equal(sent[0].input.parts[0].mime, "audio/wav");
-      assert.ok(sent[0].input.actionId.startsWith("omni-tts-"));
+      assert.equal(result.mode, "file");
+      assert.equal("peer" in result, false);
+      assert.equal("messageId" in result, false);
+      assert.match(result.path, /^audio\/omni-.*\.wav$/);
+      assert.equal(existsSync(join(dir, result.path)), true);
+      assert.equal(sent.length, 0, "不应调用 SnowLuma 自动发 QQ 语音");
 
-      // 开启 keepAudio 时同时保存
-      const saveConfig = h.apis.get("/plugins/omni/api/config");
-      await callHandler(saveConfig, { keepAudio: true });
-      const kept = await h.tools.get("omni_speak").run({ text: "再发一条", peer: "group:20002" });
-      assert.equal(kept.status, "ok");
-      assert.equal(kept.mode, "voice");
-      assert.equal(kept.peer, "group:20002");
-      assert.match(kept.path, /^audio\/omni-.*\.wav$/);
-      assert.equal(existsSync(join(dir, kept.path)), true);
+      // 页面不再出现默认 QQ 目标 / 保留音频字段与 SnowLuma 状态文案
+      const page = await callHandler(h.pages.get("/plugins/omni/")!.handler);
+      assert.equal(page.body.includes('id="defaultPeer"'), false);
+      assert.equal(page.body.includes('id="keepAudio"'), false);
+      assert.equal(page.body.includes("SnowLuma"), false);
+      // 旧配置保存的 defaultPeer / keepAudio 在应用后被 sanitize 丢弃
+      assert.equal("defaultPeer" in h.configs.get("config.json"), true, "未主动保存前旧文件保持原样");
+      await callHandler(h.apis.get("/plugins/omni/api/config"), {});
+      const saved = h.configs.get("config.json");
+      assert.equal("defaultPeer" in saved, false);
+      assert.equal("keepAudio" in saved, false);
       h.dispose();
     } finally {
       await rm(dir, { recursive: true, force: true });

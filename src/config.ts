@@ -42,8 +42,6 @@ export type Settings = {
   ttsSeed: number;
   ttsMaxChars: number;
   ttsTimeoutMs: number;
-  defaultPeer: string;
-  keepAudio: boolean;
 
   // 读：是否优先用主模型读图（复选框由用户决定）与画面准备
   readUseMainModel: boolean;
@@ -98,8 +96,6 @@ export const DEFAULTS: Settings = {
   ttsSeed: 12345,
   ttsMaxChars: 500,
   ttsTimeoutMs: 180000,
-  defaultPeer: "",
-  keepAudio: false,
 
   readUseMainModel: true,
   readDetail: "auto",
@@ -136,7 +132,6 @@ function oneOf<T extends string>(value: unknown, options: readonly T[], fallback
 
 export function sanitize(raw: unknown): Settings {
   const source = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-  const peer = text(source.defaultPeer, DEFAULTS.defaultPeer, 40).trim();
   const mediaMaxMiB = whole(source.mediaMaxMiB, DEFAULTS.mediaMaxMiB, 1, 256);
   const mediaTotalMiB = Math.max(mediaMaxMiB, whole(source.mediaTotalMiB, DEFAULTS.mediaTotalMiB, 1, 1024));
   const sampleFpsRaw = Number(source.readSampleFps ?? DEFAULTS.readSampleFps);
@@ -163,8 +158,6 @@ export function sanitize(raw: unknown): Settings {
     ttsSeed: whole(source.ttsSeed, DEFAULTS.ttsSeed, 0, 2147483647),
     ttsMaxChars: whole(source.ttsMaxChars, DEFAULTS.ttsMaxChars, 20, 10000),
     ttsTimeoutMs: whole(source.ttsTimeoutMs, DEFAULTS.ttsTimeoutMs, 5000, 600000),
-    defaultPeer: /^(private|group):\d{1,20}(:\d{1,20})?$/.test(peer) ? peer : "",
-    keepAudio: bool(source.keepAudio, DEFAULTS.keepAudio),
 
     readUseMainModel: bool(source.readUseMainModel, DEFAULTS.readUseMainModel),
     readDetail: oneOf(source.readDetail, ["auto", "overview", "detail"] as const, DEFAULTS.readDetail),

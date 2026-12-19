@@ -5,12 +5,12 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 | 功能 | 说明 | 派生子插件 |
 | --- | --- | --- |
 | 听 `listen` | 调远程 ASR 把音频转成文字（QQ SILK 语音内置解码，其他格式按需 ffmpeg 转码） | — |
-| 说 `speak` | 调远程 TTS 把文本合成语音，可经 SnowLuma 发 QQ 语音，否则保存到工作区 | **唱歌** `sing` |
+| 说 `speak` | 调远程 TTS 把文本合成语音，保存到工作区 `audio/` 并返回路径（不负责自动发送，由 agent 或其它工具主动调用/读取） | **唱歌** `sing` |
 | 读 `read` | 图片 / 视频 / PDF / 文本；支持**原生多模态**（主模型直接接收图片块）或远程多模态模型；视频智能选帧、全景 + 局部变化细节、拼图、裁剪、时间续看 + 可选 ASR 音轨转写，PDF 提取文本 | — |
 | 写 `write` | 工作区文件读写 / 精确编辑 / 列目录 + Shell 执行（可配置工作区根目录，越界拒绝） | **SVG 绘画** `svg`、**ComfyUI** `comfy`、**Git 仓库** `git` |
 | 基础设施 | **不预置任何外部工具二进制**；按固定清单下载、校验、管理 FFmpeg / Git 到插件 `data/tools`，供「读/听」视频处理与 Git 子插件优先使用 | **工具管理** `toolbox` |
 
-- 插件 ID：`omni`，显示名：**听说读写**，依赖 `web`、`tools`，可选依赖 `snowluma`；`sub: [sing, svg, comfy, git, toolbox]`。
+- 插件 ID：`omni`，显示名：**听说读写**，依赖 `web`、`tools`；`sub: [sing, svg, comfy, git, toolbox]`。
 - 子插件 ID：`sing`、`svg`、`comfy`、`git`、`toolbox`（完整 ID `omni/sing`、`omni/svg`、`omni/comfy`、`omni/git`、`omni/toolbox`），父插件 `console.groupChildren: true` 收纳到父级工作区。
 - 语音、视觉模型、唱歌、ComfyUI 均为**远程 API 或主模型原生多模态**，不绑定本机显卡，不包含本地推理模型（只有读视频抽帧 / 音频处理需要本机 `ffmpeg`）。
 
@@ -34,9 +34,9 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 
 | 工具 | 功能 | danger | 说明 |
 | --- | --- | --- | --- |
-| `omni_status` | 始终可用 | `safe` | 查看四项功能开关、ASR/TTS/读模型配置摘要（密钥只显示是否已配置）、「优先用主模型读图」设置 / 实际工具模式（`native` / `remote`）/ 宿主是否支持原生多模态 / 视频画面默认参数、短期媒体引用用量与配额、工作区路径、SnowLuma 可否发 QQ 语音与缺失配置提醒 |
+| `omni_status` | 始终可用 | `safe` | 查看四项功能开关、ASR/TTS/读模型配置摘要（密钥只显示是否已配置）、「优先用主模型读图」设置 / 实际工具模式（`native` / `remote`）/ 宿主是否支持原生多模态 / 视频画面默认参数、短期媒体引用用量与配额、工作区路径与缺失配置提醒 |
 | `omni_transcribe` | 听 | `safe` | 输入 `base64` / `path` / `url`（可选 `filename`、`language`），调远程 ASR 返回 `text`、`durationMs`、`requestId`、`engine` |
-| `omni_speak` | 说 | `safe` | 输入 `text`（可选 `voice`、`language`、`peer`），合成音频；传 `peer`（`private:<QQ号>` / `group:<群号>`）或配置了 `defaultPeer` 且 SnowLuma 可用时发 QQ 语音，否则存到工作区 `audio/` 返回路径；`keepAudio=true` 时发送也保留文件 |
+| `omni_speak` | 说 | `safe` | 输入 `text`（可选 `voice`、`language`），调用 TTS 合成音频，始终保存到工作区 `audio/omni-*.wav` 并返回 `path`、`engine`、`voice`、`mime`、`bytes`、`seconds`；不再接受 `peer`、不配置默认 QQ 目标、也不会自动发送 QQ 语音，由 agent 或其它工具读取文件/调用 `omni.synthesize` 后自行处理 |
 | `omni_read` | 读 | `safe` | 来源 `mediaRef` / `path` / `url` / `base64` 四选一（`mediaRef` 需可信会话 ID，见「短期媒体引用」）；可选 `kind`（`auto/image/video/pdf/text`）、`prompt`、视频参数 `fromSeconds` / `toSeconds` / `atSeconds` / `detail`（`auto/overview/detail`）/ `layout`（`frames/sheet`）/ `focus`（`whole/auto`）/ `maxFrames`（2–8）/ `sampleFps`（1/2/4/6）/ `crop`（0–1 比例的 `x,y,width,height`）。读图与视频抽帧：勾选「优先用主模型读图」且宿主支持原生多模态时返回 `{ content: [text, image...], receipt }` 给主模型直接看；否则回退远端 JSON 模式返回文本结果字段（`kind/filename/text/frames/coverage/detail/layout/focus/crop/sheet/framesMeta...`）。视频一律先由 ffmpeg 智能选帧成 JPEG 再按读图路径处理，并按时间段转写音频；PDF 提取文本，文本直接返回；远端模式下传 `prompt` 时文本/PDF 也交给模型回答 |
 | `omni_file_read` | 写 | `safe` | 读取工作区内文本文件（可选 `maxChars`），返回相对路径、内容、字节数、是否截断 |
 | `omni_file_list` | 写 | `safe` | 列出工作区内目录（可选 `depth` 1–4，默认 1；最多 500 项） |
@@ -79,13 +79,12 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 | `ttsSeed` | `12345` | ZONOS 风格 `seed`（≥ 0 才发送） |
 | `ttsMaxChars` | `500` | 单次合成文本长度上限（20–10000） |
 | `ttsTimeoutMs` | `180000` | 请求超时（5000–600000） |
-| `defaultPeer` | `""` | 默认 QQ 发送目标，`private:<QQ号>` / `group:<群号>`（可选第三段） |
-| `keepAudio` | `false` | 发 QQ 语音时是否也保留音频到工作区 `audio/` |
 
 - **ZONOS 原生 TTS**：`POST {ttsBaseUrl}/v2/generate`，JSON `{ text, language, format:"wav", stream:false, speaker_embedding_id?, seed? }`（`voice` 留空时不传 `speaker_embedding_id`，由 `seed` 固定随机音色）；不发送 API Key。响应必须是完整的合法 WAV（少于 44 字节或非 WAV 会明确报错），解析 `wavInfo` 采样率并回退 `x-audio-sample-rate`；422 等字段校验错误会拼接 FastAPI 的 `detail` 数组原因。
 - 兼容 OpenAI 风格服务以 JSON 返回 base64 音频（`audio_base64` / `audioBase64` / `audio` / `data.audio` / `data`，可带 `data:` 前缀）。
 - DeepSeek 风格文本计费字符上限 10000（汉字按 2 计），且响应必须是合法 WAV。
-- 发给 SnowLuma 的调用形式：`sendMediaToPeer({ peer, sender, replyPeer, actionId, parts: [{ type: "voice", mime, base64 }] }, { signal })`；发送失败时工具返回错误，不会静默丢消息。
+- **输出约定**：`omni_speak` 始终把音频保存到工作区 `audio/omni-<时间>-<随机>.wav` 并返回路径与音频元数据；不配置默认 QQ 目标、不自动发送消息。需要发送或二次处理的 agent / 其它工具可读取该文件，或通过 `omni` 服务 `synthesize()` 直接取得 `{ mime, base64, bytes, sampleRate, voice, engine }`。
+- 旧配置里遗留的 `defaultPeer`、`keepAudio` 字段会被 `sanitize` 忽略，不再出现在页面或保存后的配置中。
 
 ### 设置页「测试连接」与模型 / 音色下拉框
 
@@ -211,7 +210,7 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 ### 唱歌（`sing`）
 
 - 工具：
-  - `omni_sing`（`danger: safe`）：输入 `text`（必填，歌词/文本）、可选 `voice`、`language`、`model`、`peer`。调远程唱歌 API，结果经 SnowLuma 发 QQ 语音或保存到工作区 `audio/sing-*.wav`（`keepAudio=true` 时发送也保留）。
+  - `omni_sing`（`danger: safe`）：输入 `text`（必填，歌词/文本）、可选 `voice`、`language`、`model`。调远程唱歌 API，始终保存到工作区 `audio/sing-*.wav` 并返回 `path`、`engine`、`style`、`voice`、`mime`、`bytes`、`seconds`；由 agent 或其它工具主动调用并读取文件，不自动发送 QQ 语音。
 - 配置：
   | 字段 | 默认 | 说明 |
   | --- | --- | --- |
@@ -223,8 +222,8 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
   | `model` / `voice` / `language` / `format` | `"" / "" / zh / wav` | 请求参数 |
   | `maxChars` | `1000` | 歌词/文本最大长度（20–10000） |
   | `timeoutMs` | `180000` | 超时（5000–600000） |
-  | `defaultPeer` / `keepAudio` | `"" / false` | 同父插件「说」 |
   | `extraJson` | `""` | JSON 对象字符串，合并进请求体（可覆盖/补充远程接口字段）；非对象或非法 JSON 会在保存时拒绝 |
+- 旧配置里遗留的 `defaultPeer` / `keepAudio` 会被忽略，不再出现在页面或保存后的配置中。
 - 响应支持直接音频字节、JSON 里的 `audio_base64`/`audioBase64`/`audio`/`data.audio`/`data`（base64），或 JSON 里 `url` 再下载。
 - 适配器思路：任意远程唱歌/歌声合成服务只需给出地址、路径、字段名（`extraJson` 可用于映射服务要求的额外字段）。
 

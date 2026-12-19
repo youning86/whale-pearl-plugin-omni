@@ -96,7 +96,7 @@ export type ApplyMeta = {
   applyError: { code: string; error: string } | null;
 };
 
-function renderPage(view: RedactedSettings, snapshot: { workspaceRoot: string; canSendVoice: boolean; meta: ApplyMeta }): string {
+function renderPage(view: RedactedSettings, snapshot: { workspaceRoot: string; meta: ApplyMeta }): string {
   const keyHint = (has: boolean) => has ? "已保存，留空保持不变" : "尚未填写";
   const asrLangLabels: Record<string, string> = { auto: "auto（自动识别）" };
 
@@ -153,10 +153,8 @@ ${input("ttsLanguage", "TTS 语言（ZONOS 风格）", view.ttsLanguage, "text",
 ${input("ttsSeed", "TTS 种子（ZONOS 风格）", view.ttsSeed, "number", 'min="0" max="2147483647"')}
 ${input("ttsMaxChars", "单句最大字符数", view.ttsMaxChars, "number", 'min="20" max="10000"')}
 ${input("ttsTimeoutMs", "TTS 超时（毫秒）", view.ttsTimeoutMs, "number", 'min="5000" max="600000"')}
-${input("defaultPeer", "默认 QQ 发送目标", view.defaultPeer, "text", 'placeholder="private:<QQ号> 或 group:<群号>"')}
 </div>
-${checkbox("keepAudio", "发送 QQ 语音时也保留一份音频到工作区 audio/", view.keepAudio)}
-<p class="hint">地址可只填 IP:端口 或域名（未写协议默认 http://，HTTPS 请写 https://）。ZONOS 原生风格直连 ZONOS3-mini 的 /v2/generate（format=wav、stream=false），支持 speaker_embedding_id 音色与 seed 固定随机音色，响应会校验为合法 WAV；OpenAI 兼容风格适合任意远程 /v1/audio/speech 服务；DeepSeek 风格使用 /v1/tools/tts。没有 QQ 目标或未接入 SnowLuma 时会把音频保存到工作区并返回路径。子插件「唱歌」也在本分类下，禁用「说」时其工具同步隐藏。</p>`;
+<p class="hint">地址可只填 IP:端口 或域名（未写协议默认 http://，HTTPS 请写 https://）。ZONOS 原生风格直连 ZONOS3-mini 的 /v2/generate（format=wav、stream=false），支持 speaker_embedding_id 音色与 seed 固定随机音色，响应会校验为合法 WAV；OpenAI 兼容风格适合任意远程 /v1/audio/speech 服务；DeepSeek 风格使用 /v1/tools/tts。合成的音频会保存到工作区 audio/ 并返回路径，由 agent 或其它工具调用获取；子插件「唱歌」也在本分类下，禁用「说」时其工具同步隐藏。</p>`;
 
   const readBody = `<div class="grid">
 <div class="full">${checkbox("readUseMainModel", "优先用主模型读图（主模型/宿主支持原生多模态时，图片与视频抽帧直接交给主模型；取消勾选则始终使用远端读模型）", view.readUseMainModel)}</div>
@@ -199,7 +197,7 @@ ${enableLabels}
 </div>
 ${enableHints}
 <p class="muted">一个插件的四大功能：听（远程 ASR）、说（远程 TTS，唱歌见子插件「唱歌」）、读（图片 / 视频 / PDF / 文本）、写（工作区文件 / Shell，SVG 绘画、ComfyUI 与 Git 仓库见对应子插件）。</p>
-<p id="summary" class="hint">工作区：<code>${escapeHtml(snapshot.workspaceRoot)}</code> · QQ 语音发送：${snapshot.canSendVoice ? "可用（SnowLuma）" : "未接入 SnowLuma，合成音频将保存为文件"}</p>
+<p id="summary" class="hint">工作区：<code>${escapeHtml(snapshot.workspaceRoot)}</code> · TTS / 唱歌音频保存到工作区 audio/ 并返回路径，由 agent 或其它工具调用</p>
 </header>
 ${panel("listen", "听 · 远程 ASR", listenBody)}
 ${panel("speak", "说 · 远程 TTS", speakBody)}
@@ -355,11 +353,11 @@ for(const name of TABS){
 syncDots();
 $('form').addEventListener('submit',(e)=>e.preventDefault());
 function collect(){
-  const ids=['asrStyle','asrBaseUrl','asrApiKey','asrModel','asrLanguage','asrTimeoutMs','ffmpegPath','ttsStyle','ttsBaseUrl','ttsApiKey','ttsModel','ttsVoice','ttsLanguage','ttsSeed','ttsMaxChars','ttsTimeoutMs','defaultPeer','readBaseUrl','readApiKey','readModel','readTimeoutMs','readMaxBytes','readMaxInlineBytes','readDetail','readLayout','readFocus','readSampleFps','readMaxFrames','readMaxChars','mediaTtlSeconds','mediaMaxMiB','mediaTotalMiB','workspaceRoot','fileReadMaxBytes','shellTimeoutMs','shellMaxOutputChars'];
+  const ids=['asrStyle','asrBaseUrl','asrApiKey','asrModel','asrLanguage','asrTimeoutMs','ffmpegPath','ttsStyle','ttsBaseUrl','ttsApiKey','ttsModel','ttsVoice','ttsLanguage','ttsSeed','ttsMaxChars','ttsTimeoutMs','readBaseUrl','readApiKey','readModel','readTimeoutMs','readMaxBytes','readMaxInlineBytes','readDetail','readLayout','readFocus','readSampleFps','readMaxFrames','readMaxChars','mediaTtlSeconds','mediaMaxMiB','mediaTotalMiB','workspaceRoot','fileReadMaxBytes','shellTimeoutMs','shellMaxOutputChars'];
   const out={};
   for(const id of ids){const el=$(id);if(!el)continue;out[id]=el.type==='number'?Number(el.value):el.value;}
   if(out.readSampleFps!==undefined)out.readSampleFps=Number(out.readSampleFps);
-  for(const id of ['listenEnabled','speakEnabled','readEnabled','writeEnabled','readUseMainModel','keepAudio','clearAsrApiKey','clearTtsApiKey','clearReadApiKey']){const el=$(id);if(el)out[id]=el.checked;}
+  for(const id of ['listenEnabled','speakEnabled','readEnabled','writeEnabled','readUseMainModel','clearAsrApiKey','clearTtsApiKey','clearReadApiKey']){const el=$(id);if(el)out[id]=el.checked;}
   return out;
 }
 $('saveBtn').onclick=async()=>{
@@ -410,7 +408,7 @@ export type SaveResult = {
 };
 
 export type ParentPageOptions = {
-  snapshot(): Promise<{ config: RedactedSettings; workspaceRoot: string; canSendVoice: boolean; meta: ApplyMeta }>;
+  snapshot(): Promise<{ config: RedactedSettings; workspaceRoot: string; meta: ApplyMeta }>;
   save(patch: unknown, options?: { revision?: string; apply?: boolean }): Promise<SaveResult>;
   retryApply(revision?: string): Promise<SaveResult>;
   probe(input: ProbeInput, options?: { signal?: AbortSignal }): Promise<ProbeResult>;
