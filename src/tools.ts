@@ -22,6 +22,7 @@ import {
   workspaceRootOf,
   writeWorkspaceFile,
 } from "./write.ts";
+import { fileTypeOf } from "../sub/assets/assets.ts";
 
 export type Deps = {
   settings(): Settings;
@@ -35,7 +36,27 @@ export type Deps = {
   /** 宿主是否提供 ctx.tools.registerMultimodal（原生多模态工具注册）。 */
   nativeReadAvailable(): boolean;
   mediaSummary(): { items: number; bytes: number };
+  /** 可选：资产库子插件服务（omni-assets）；写入/编辑文档后自动收录，未安装或停用时跳过。 */
+  assetService?: () => any;
 };
+
+async function autoRegisterDocument(deps: Deps, path: string, action: "write" | "edit"): Promise<any | null> {
+  const type = fileTypeOf(path);
+  if (!type || type.kind !== "document") return null;
+  try {
+    const service = deps.assetService?.();
+    if (!service || typeof service.autoRegister !== "function") return null;
+    const record = await service.autoRegister({
+      path,
+      source: "document",
+      kind: "document",
+      metadata: { lastAction: action, lastEditedBy: "agent" },
+    });
+    return record && typeof record.id === "string" ? record : null;
+  } catch {
+    return null;
+  }
+}
 
 function clipUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
   if (Buffer.byteLength(text, "utf8") <= maxBytes) return { text, truncated: false };
@@ -443,7 +464,9 @@ export function registerOmniTools(
         async run(args: any) {
           try {
             if (!deps.settings().writeEnabled) return errorResult("「写」功能已禁用");
-            return okResult(await writeWorkspaceFile(deps.settings(), args ?? {}));
+            const saved = await writeWorkspaceFile(deps.settings(), args ?? {});
+            const asset = await autoRegisterDocument(deps, saved.path, "write");
+            return okResult({ ...saved, ...(asset?.id ? { assetId: asset.id } : {}) });
           } catch (error) {
             return errorResult(error);
           }
@@ -467,7 +490,9 @@ export function registerOmniTools(
         async run(args: any) {
           try {
             if (!deps.settings().writeEnabled) return errorResult("「写」功能已禁用");
-            return okResult(await editWorkspaceFile(deps.settings(), args ?? {}));
+            const edited = await editWorkspaceFile(deps.settings(), args ?? {});
+            const asset = await autoRegisterDocument(deps, edited.path, "edit");
+            return okResult({ ...edited, ...(asset?.id ? { assetId: asset.id } : {}) });
           } catch (error) {
             return errorResult(error);
           }

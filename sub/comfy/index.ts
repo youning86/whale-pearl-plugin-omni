@@ -112,15 +112,47 @@ export async function apply(ctx: PluginContext): Promise<void> {
         }
         if (!parent?.resolveWorkspacePath) return { status: "error", error: "缺少父插件 omni 服务，无法解析工作区路径" };
         const signal = session?.signal ?? ctx.signal;
-        const result = await comfyGenerate(cfg, isRecord(args) ? args : {}, { signal });
-        const saved: Array<{ path: string; filename: string; bytes: number }> = [];
+        const input = isRecord(args) ? args : {};
+        const result = await comfyGenerate(cfg, input, { signal });
+        const assetService = ctx.get<any>("omni-assets", false);
+        const promptText = typeof input.prompt === "string" ? input.prompt.trim() : "";
+        const negativeText = typeof input.negativePrompt === "string" ? input.negativePrompt.trim() : cfg.negativePrompt;
+        const numberOr = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
+        const saved: Array<{ path: string; filename: string; bytes: number; assetId?: string }> = [];
         for (const image of result.images) {
           const name = safeFilename(image.filename, "comfy.png");
           const relative = `${cfg.outputDir.replace(/\/+$/, "")}/${name}`;
           const resolved = await parent.resolveWorkspacePath(relative);
           await mkdir(dirname(resolved.full), { recursive: true });
           await writeFile(resolved.full, Buffer.from(image.bytes));
-          saved.push({ path: resolved.relativePath, filename: image.filename, bytes: image.bytes.length });
+          let assetId: string | undefined;
+          if (assetService && typeof assetService.autoRegister === "function") {
+            try {
+              const record = await assetService.autoRegister({
+                path: resolved.relativePath,
+                source: "comfyui",
+                kind: "image",
+                title: promptText ? promptText.slice(0, 60) : name.replace(/\.[^.]+$/, ""),
+                prompt: promptText,
+                metadata: {
+                  promptId: result.promptId,
+                  seed: result.seed,
+                  checkpoint: result.checkpoint,
+                  filename: image.filename,
+                  subfolder: image.subfolder,
+                  negativePrompt: negativeText,
+                  width: numberOr(input.width, cfg.width),
+                  height: numberOr(input.height, cfg.height),
+                  steps: numberOr(input.steps, cfg.steps),
+                  cfg: numberOr(input.cfg, cfg.cfg),
+                  sampler: typeof input.sampler === "string" && input.sampler.trim() ? input.sampler.trim() : cfg.sampler,
+                  scheduler: typeof input.scheduler === "string" && input.scheduler.trim() ? input.scheduler.trim() : cfg.scheduler,
+                },
+              });
+              if (record && typeof record.id === "string") assetId = record.id;
+            } catch { /* 资产库自动收录失败不影响生图结果 */ }
+          }
+          saved.push({ path: resolved.relativePath, filename: image.filename, bytes: image.bytes.length, ...(assetId ? { assetId } : {}) });
         }
         return {
           status: "ok",

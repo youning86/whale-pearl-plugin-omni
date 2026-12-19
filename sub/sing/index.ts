@@ -114,6 +114,28 @@ export async function apply(ctx: PluginContext): Promise<void> {
         await mkdir(dirname(fullPath), { recursive: true });
         await writeFile(fullPath, Buffer.from(audio.base64, "base64"));
         const info = wavInfo(new Uint8Array(Buffer.from(audio.base64, "base64")));
+        let assetId: string | undefined;
+        const assetService = ctx.get<any>("omni-assets", false);
+        if (assetService && typeof assetService.autoRegister === "function") {
+          try {
+            const record = await assetService.autoRegister({
+              path: relativePath,
+              source: "sing",
+              kind: "audio",
+              title: `演唱 · ${textValue.slice(0, 40)}`,
+              prompt: textValue,
+              metadata: {
+                engine: audio.engine,
+                style: audio.style,
+                voice: audio.voice,
+                mime: audio.mime,
+                bytes: audio.bytes,
+                ...(info ? { seconds: secondsOfWav(audio.bytes, info.rate) } : {}),
+              },
+            });
+            if (record && typeof record.id === "string") assetId = record.id;
+          } catch { /* 资产库自动收录失败不影响唱歌结果 */ }
+        }
         return {
           status: "ok",
           mode: "file",
@@ -124,6 +146,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
           mime: audio.mime,
           bytes: audio.bytes,
           ...(info ? { seconds: secondsOfWav(audio.bytes, info.rate) } : {}),
+          ...(assetId ? { assetId } : {}),
         };
       } catch (error) {
         return { status: "error", error: errorMessage(error) };

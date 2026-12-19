@@ -1,0 +1,6 @@
+id: assets
+name: 资产库
+description: 听说读写插件的资产库子插件：统一管理 ComfyUI 生成图、SVG 画作、Agent 保存的图片、唱歌音频与 Agent 写入/编辑的文档；提供画廊页面、上传/导入、筛选/收藏/预览/下载/删除与 Agent 资产工具。
+version: 0.1.0
+apiVersion: "1.0.0"
+depends: [web, tools, omni]

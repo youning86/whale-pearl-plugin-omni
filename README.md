@@ -1,6 +1,6 @@
 # 听说读写（whalelife-plugin-omni）
 
-WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说（远程 TTS）**、**读（图片 / 视频 / PDF / 文本）**、**写（工作区文件 / Shell）** 四个功能收进一个父插件，并附带五个派生子插件（唱歌、SVG 绘画、ComfyUI、Git 仓库、工具管理）：
+WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说（远程 TTS）**、**读（图片 / 视频 / PDF / 文本）**、**写（工作区文件 / Shell）** 四个功能收进一个父插件，并附带六个派生子插件（唱歌、SVG 绘画、ComfyUI、Git 仓库、工具管理、资产库）：
 
 | 功能 | 说明 | 派生子插件 |
 | --- | --- | --- |
@@ -9,9 +9,10 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 | 读 `read` | 图片 / 视频 / PDF / 文本；支持**原生多模态**（主模型直接接收图片块）或远程多模态模型；视频智能选帧、全景 + 局部变化细节、拼图、裁剪、时间续看 + 可选 ASR 音轨转写，PDF 提取文本 | — |
 | 写 `write` | 工作区文件读写 / 精确编辑 / 列目录 + Shell 执行（可配置工作区根目录，越界拒绝） | **SVG 绘画** `svg`、**ComfyUI** `comfy`、**Git 仓库** `git` |
 | 基础设施 | **不预置任何外部工具二进制**；按固定清单下载、校验、管理 FFmpeg / Git 到插件 `data/tools`，供「读/听」视频处理与 Git 子插件优先使用 | **工具管理** `toolbox` |
+| 资产库（管理） | 统一管理 **图片**（ComfyUI 生成图、SVG 画作、Agent 自己保存的图片）、**音频**（唱歌输出）与**文档**（Agent 写入/编辑的文档）；画廊页面支持筛选/搜索/收藏/预览/下载/上传/导入/删除，自动收录可逐项开关 | **资产库** `assets` |
 
-- 插件 ID：`omni`，显示名：**听说读写**，依赖 `web`、`tools`；`sub: [sing, svg, comfy, git, toolbox]`。
-- 子插件 ID：`sing`、`svg`、`comfy`、`git`、`toolbox`（完整 ID `omni/sing`、`omni/svg`、`omni/comfy`、`omni/git`、`omni/toolbox`），父插件 `console.groupChildren: true` 收纳到父级工作区。
+- 插件 ID：`omni`，显示名：**听说读写**，依赖 `web`、`tools`；`sub: [sing, svg, comfy, git, toolbox, assets]`。
+- 子插件 ID：`sing`、`svg`、`comfy`、`git`、`toolbox`、`assets`（完整 ID `omni/sing`、`omni/svg`、`omni/comfy`、`omni/git`、`omni/toolbox`、`omni/assets`），父插件 `console.groupChildren: true` 收纳到父级工作区。
 - 语音、视觉模型、唱歌、ComfyUI 均为**远程 API 或主模型原生多模态**，不绑定本机显卡，不包含本地推理模型（只有读视频抽帧 / 音频处理需要本机 `ffmpeg`）。
 
 ## 四大功能独立开关
@@ -40,8 +41,8 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 | `omni_read` | 读 | `safe` | 来源 `mediaRef` / `path` / `url` / `base64` 四选一（`mediaRef` 需可信会话 ID，见「短期媒体引用」）；可选 `kind`（`auto/image/video/pdf/text`）、`prompt`、视频参数 `fromSeconds` / `toSeconds` / `atSeconds` / `detail`（`auto/overview/detail`）/ `layout`（`frames/sheet`）/ `focus`（`whole/auto`）/ `maxFrames`（2–8）/ `sampleFps`（1/2/4/6）/ `crop`（0–1 比例的 `x,y,width,height`）。读图与视频抽帧：勾选「优先用主模型读图」且宿主支持原生多模态时返回 `{ content: [text, image...], receipt }` 给主模型直接看；否则回退远端 JSON 模式返回文本结果字段（`kind/filename/text/frames/coverage/detail/layout/focus/crop/sheet/framesMeta...`）。视频一律先由 ffmpeg 智能选帧成 JPEG 再按读图路径处理，并按时间段转写音频；PDF 提取文本，文本直接返回；远端模式下传 `prompt` 时文本/PDF 也交给模型回答 |
 | `omni_file_read` | 写 | `safe` | 读取工作区内文本文件（可选 `maxChars`），返回相对路径、内容、字节数、是否截断 |
 | `omni_file_list` | 写 | `safe` | 列出工作区内目录（可选 `depth` 1–4，默认 1；最多 500 项） |
-| `omni_file_write` | 写 | `ask` | 在工作区内新建/覆盖写入文本文件（自动创建父目录，上限 10 MiB） |
-| `omni_file_edit` | 写 | `ask` | 精确查找替换（`oldText` 非空；默认要求唯一匹配，`replaceAll=true` 全部替换） |
+| `omni_file_write` | 写 | `ask` | 在工作区内新建/覆盖写入文本文件（自动创建父目录，上限 10 MiB）；资产库启用且自动收录文档开启时，写入的文档类文件（md/txt/html/json/csv/pdf/docx 等）自动登记为资产并返回 `assetId` |
+| `omni_file_edit` | 写 | `ask` | 精确查找替换（`oldText` 非空；默认要求唯一匹配，`replaceAll=true` 全部替换）；编辑的文档自动更新对应资产记录并返回 `assetId` |
 | `omni_shell_exec` | 写 | `ask` | 在工作区内按系统默认 Shell 执行命令（`command`、可选 `cwd`、`timeoutSeconds`），返回 `exitCode`/`stdout`/`stderr`/`timedOut`/`truncated`；超时/取消会结束进程树 |
 
 ## 父插件配置
@@ -301,6 +302,57 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 - 切换分支：要求已跟踪工作区与 index 均干净，然后按目标树增删改文件、重建 index 并更新 HEAD；未跟踪文件若与目标路径冲突会拒绝切换。
 - 不支持：packfile（如 `git gc` 后）、`.git` 为文件的 worktree/子模块、gitlink 160000、合并/变基/冲突解决、hooks、子模块、reflog，以及所有网络操作。遇到这些场景请把后端设为 `system`（或 `auto` 且本机有 git）。
 
+### 资产库（`assets`）
+
+管理与展示 Agent 产出/编辑的内容资产，页面位于 `/plugins/omni/assets/`（控制台显示为「资产库」），提供画廊与详情编辑，并向模型注册 5 个资产工具。资产库自身不受父插件四大功能开关影响（由子插件 `enabled` 开关单独控制；停用后工具下线，但已有资产仍可在页面查看/管理）。
+
+- **支持的资产类型**（按扩展名/ MIME 自动识别）：
+  - 图片：`png / jpg / jpeg / webp / gif / bmp / avif / svg`
+  - 音频：`wav / mp3 / ogg / opus / flac / m4a / aac`
+  - 文档：`md / markdown / txt / rst / html / htm / json / csv / tsv / pdf / docx / doc`
+- **存储位置**（都在当前工作区内）：
+  - 索引：`<工作区>/.omni-assets/index.json`（schema 1，原子写入；损坏时自动重命名备份为 `index.corrupt-<时间戳>.json` 并从空库恢复，不静默覆盖旧文件）。
+  - 托管文件：Agent 用 `omni_asset_save` 的 `base64`/`content` 保存的文件或用户从页面上传的文件，写入 `<libraryDir>/files/<资产id>.<扩展名>`（`libraryDir` 默认 `assets`）。
+  - 外部引用：ComfyUI、SVG、唱歌、文档写入等自动收录只记录工作区已有文件的相对路径（不复制）；外部文件被移动/删除后画廊对应资产会标记「文件缺失」，可手动删除记录。
+- **自动收录**（均可在设置页逐项开关，默认开启，失败只记日志不影响主流程；触发工具返回结果会附带 `assetId`）：
+  - ComfyUI：`omni_comfy_generate` 保存的每张图 → 来源 `comfyui`，标题取提示词（无提示词用文件名），`prompt` 与 `metadata` 记录 `promptId / seed / checkpoint / filename / subfolder / negativePrompt / width / height / steps / cfg / sampler / scheduler`。
+  - SVG 绘画：`omni_svg_draw` 保存的 `.svg` → 来源 `svg`，标题取文件名（去扩展名），`metadata` 记录 `width / height / viewBox / filename`。
+  - 唱歌：`omni_sing` 保存的音频 → 来源 `sing`，标题 `演唱 · <歌词前 40 字>`，`prompt` 记录完整歌词，`metadata` 记录 `engine / style / voice / mime / bytes / seconds`。
+  - 文档：父插件 `omni_file_write` / `omni_file_edit` 写入或编辑的文档类文件 → 来源 `document`，`metadata.lastAction` 为 `write`/`edit`；同一路径复用同一资产记录（不重复创建），保留用户改过的标题/标签/备注，仅更新文件大小、SHA-256、时间与最后编辑动作。
+  - 同一路径再次自动收录时按路径 upsert：更新文件大小/SHA-256/MIME/时间与生成参数，合并自动标签，**不覆盖**用户已编辑的标题、备注与收藏；未提供用户标题时保留原值。
+- **页面功能**（`/plugins/omni/assets/`）：
+  - 顶部启用复选框即时生效（无需再点保存）；设置卡片可配置目录、单文件上限（1–1024 MiB）与四项自动收录开关，点「保存设置」保存。
+  - 画廊支持按类型（图片/音频/文档）、来源、仅收藏筛选与关键词搜索（标题/标签/备注/提示词/路径），按创建时间倒序分页（每次 60 项，可「加载更多」），顶部显示数量/分类/占用统计。
+  - 上传：选择本地文件（可多选）按原始字节流上传（`POST api/upload` + `X-Asset-Meta` base64url JSON 头，单文件不能超过当前上限），自动收录为来源 `upload` 的托管资产。
+  - 导入工作区已有文件：填写工作区相对路径，登记为来源 `import` 的外部引用资产。
+  - 详情面板：图片大图预览（缩略图通过 GET 文件路由加载）、音频播放器（支持 Range 拖动）、文本类文档前 8000 字符纯文本预览；可编辑标题、标签（逗号分隔）、提示词/歌词、备注、收藏，可下载/打开或删除（托管文件一并删除；外部引用默认保留源文件，可勾选「同时删除工作区源文件」）。
+- **Agent 工具**（危险级别：列表/详情 `safe`，保存/修改/删除 `ask`）：
+
+| 工具 | 参数 | 说明 |
+| --- | --- | --- |
+| `omni_asset_save` | `path` / `base64` / `content` 三选一；可选 `filename`、`mime`、`kind`（image/audio/document）、`source`（默认 `agent`）、`title`、`tags`（数组）、`note`、`prompt`、`favorite`、`metadata` | `path`：登记工作区已有文件（引用不复制，显式传入元数据会覆盖已有记录元数据）；`base64`：保存字节（支持 `data:...;base64,` 前缀，适合 Agent 保存图片/音频）；`content`：把文本保存为文档（filename 留空默认 `未命名.md`）。返回完整资产记录（含 `id`、`path`、`kind`、`source`、`title` 等） |
+| `omni_asset_list` | 可选 `kind`、`source`、`tag`、`q`、`favorite`、`sort`（newest/oldest/updated/title/size）、`limit`（1–500，默认 120）、`offset` | 列出/搜索资产，返回 `total`、`count`、`stats` 与 `assets`（含 `missing` 标记） |
+| `omni_asset_get` | `id` | 按 id 获取元数据；可把返回的 `path` 交给 `omni_read` / `omni_file_read` 查看内容 |
+| `omni_asset_update` | `id` + 可选 `title`、`tags`、`note`、`prompt`、`favorite`、`metadata` | 修改元数据（`tags` 整体替换；`metadata` 合并），不改变文件与路径 |
+| `omni_asset_delete` | `id` + 可选 `deleteFile`（默认 `false`） | 删除记录：托管文件总是一并删除；外部引用默认保留工作区源文件，`deleteFile=true` 才同时删除源文件 |
+
+- **页面 API**（均挂在 `/plugins/omni/assets/` 下，通过宿主 `ctx.web.api` 注册为 POST）：
+  - `api/status`（`{}`）：当前配置与统计；
+  - `api/config`（`{enabled?, libraryDir?, maxFileMiB?, autoComfy?, autoSvg?, autoSing?, autoDocuments?}`）：保存配置并即时同步工具注册；
+  - `api/list`（`{kind?, source?, tag?, q?, favorite?, sort?, limit?, offset?}`）：列表与统计；
+  - `api/detail`（`{id, previewChars?}`）：详情与文档文本预览（`previewKind: "text" | "none"`）；
+  - `api/update`（`{id, title?, tags?, note?, prompt?, favorite?, metadata?}`）；
+  - `api/delete`（`{id, deleteFile?}`）；
+  - `api/import`（`{path, title?, tags?, note?, source?}`）：登记工作区已有文件；
+  - `api/upload`（POST 原始文件字节 + `X-Asset-Meta: base64url(JSON)` 请求头，JSON 支持 `{filename, mime?, title?, tags?, note?, source?}`）：上传并保存为托管资产。
+  - 文件读取路由 `GET /plugins/omni/assets/file?id=<资产id>[&download=1]`（同一插件前缀下的 GET 页面路由，不显示在控制台页面列表）：返回文件字节，支持 `Range`（音频拖动/断点），带 `Content-Disposition`（`download=1` 为附件）、`X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`；页面 CSP 允许同源 `img-src`/`media-src`。
+- **安全与限制**：
+  - 路径解析限制在工作区内，拒绝 `..`、绝对路径越界、空字节以及符号链接文件；不支持的扩展名、空文件、kind 与扩展名不匹配、超过单文件上限都会返回明确错误。
+  - `AssetLibrary` 所有写操作按工作区根目录串行排队，索引原子替换；托管文件写入前逐级检查目录不能是符号链接。
+  - 索引位于工作区，工作区根目录切换后相当于使用新工作区的独立资产库；外部引用的资产依赖原文件仍在工作区内，不保存历史版本（文档每次编辑覆盖同一记录并更新大小/哈希/时间）。
+  - 文档预览仅支持文本类格式（md/markdown/txt/rst/html/json/csv/tsv）前 8000 字符，PDF/docx 等只展示元数据与下载；页面不会执行文档或 SVG 内的脚本（文本预览用 `textContent`，文件响应带 sandbox CSP）。
+  - `omni_speak` 的 TTS 音频与 Shell 命令生成的文件不会自动收录；可调用 `omni_asset_save`（`path`）或页面「导入工作区文件」登记。
+
 ### 工具管理（`toolbox`）
 
 基础设施子插件：负责管理本插件需要的外部工具 **FFmpeg**、**Git**（固定清单下载 / 自定义下载 URL / 本地路径直接调用）以及**自定义工具**（手动上传或 URL 获取），安装文件落在插件自己的 `sub/toolbox/data/tools/` 下。
@@ -348,7 +400,7 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 
 ```
 whalelife-plugin-omni/
-  plugin.yaml            # 父插件清单：id omni，sub [sing, svg, comfy, git, toolbox]，groupChildren
+  plugin.yaml            # 父插件清单：id omni，sub [sing, svg, comfy, git, toolbox, assets]，groupChildren
   index.ts               # 父插件入口：配置、omni 服务、工具、设置页、广播
   package.json / tsconfig.json
   shared/                # 宿主契约类型、HTTP、音频（WAV/SILK/ffmpeg）、TTS/ASR 客户端、子插件设置页组件
@@ -370,9 +422,11 @@ whalelife-plugin-omni/
            # 工具/设置页、高层分发、公共校验、本机 git 后端、纯 Node 内置 Git 后端
     toolbox/ (index.ts, page.ts, toolbox.ts, plugin.yaml)
            # 工具管理子插件：固定清单下载/校验/安装/删除 FFmpeg 与 Git，页面 + API + 只读状态工具
+    assets/ (index.ts, page.ts, assets.ts, plugin.yaml)
+           # 资产库子插件：图片/音频/文档资产登记、索引/托管存储、画廊页面 + API + 5 个 Agent 工具 + 自动收录服务
   shared/toolbox.ts      # FFmpeg/Git 固定清单（版本/URL/SHA-256/大小）、安装记录检查与可执行文件解析
   vendor/silk-wasm/      # SILK v3 解码 WASM（QQ/微信语音）；仓库不预置 ffmpeg/git 二进制
-  tests/                 # 189 个单元/集成测试（node:test，原生 TS 运行）
+  tests/                 # 202 个单元/集成测试（node:test，原生 TS 运行）
 ```
 
 ## 开发与验证
@@ -384,7 +438,7 @@ npm run check   # tsc --noEmit
 npm test        # node --test --test-concurrency=1 tests/*.test.ts
 ```
 
-测试覆盖：配置 sanitize / 脱敏 / 合并（含主模型读图复选框、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），**设置页测试连接**（`normalizeBaseUrl` 裸 IP/域名、ZONOS `/v1/models` + `/v2/speakers` 与 ASR 固定 SenseVoice、OpenAI 模型与音色接口/内置回退、DeepSeek 内置音色与 401 鉴权失败、部分失败警告、取消与无效地址、API 使用未保存地址/令牌且不回退覆盖已保存配置、页面按钮与下拉框），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）。**原生多模态**：复选框勾选/取消/旧宿主回退与工具即时重注册、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（设置页自定义路径 > 工具管理本地路径 > 自定义下载 > 固定清单 > 系统 PATH）、页面与 API（POST 状态读取）、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。**自定义工具与来源选择**：raw/zip/gzip 上传与 URL 获取、自动识别与 SHA-256 校验、ffmpeg/git 自定义版本合并到内置卡片、`ffprobe(.exe)` 自动登记、参数/平台隔离/删除、内置 FFmpeg/Git 预置 URL 官方清单 vs 自定义 URL vs 本地路径（持久化/重建保留/清除）、上传/URL API 与页面脚本语法（含二进制上传头）。
+测试覆盖：配置 sanitize / 脱敏 / 合并（含主模型读图复选框、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），**设置页测试连接**（`normalizeBaseUrl` 裸 IP/域名、ZONOS `/v1/models` + `/v2/speakers` 与 ASR 固定 SenseVoice、OpenAI 模型与音色接口/内置回退、DeepSeek 内置音色与 401 鉴权失败、部分失败警告、取消与无效地址、API 使用未保存地址/令牌且不回退覆盖已保存配置、页面按钮与下拉框），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）。**原生多模态**：复选框勾选/取消/旧宿主回退与工具即时重注册、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（设置页自定义路径 > 工具管理本地路径 > 自定义下载 > 固定清单 > 系统 PATH）、页面与 API（POST 状态读取）、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。**自定义工具与来源选择**：raw/zip/gzip 上传与 URL 获取、自动识别与 SHA-256 校验、ffmpeg/git 自定义版本合并到内置卡片、`ffprobe(.exe)` 自动登记、参数/平台隔离/删除、内置 FFmpeg/Git 预置 URL 官方清单 vs 自定义 URL vs 本地路径（持久化/重建保留/清除）、上传/URL API 与页面脚本语法（含二进制上传头）。**资产库**：配置/类型/MIME/标签清理，`AssetLibrary` 字节保存与托管文件、外部路径登记与同路径 upsert、用户元数据保留与显式覆盖、列表筛选/搜索/排序/分页/统计、文档预览、缺失标记、托管删除与外部源文件保留/同时删除、越界/符号链接/不支持类型/空文件/超限拒绝、索引损坏备份恢复；子插件页面/API/5 个工具/服务注册、页面脚本语法、启用开关即时下线、上传原始字节流与导入、详情/更新/列表/GET 文件（含 Range/下载/错误）、自动收录服务开关与类型过滤、SVG/ComfyUI/唱歌/Agent 文档写入与编辑的端到端自动收录及 `assetId` 返回。
 
 ## 限制与安全说明
 
@@ -397,6 +451,7 @@ npm test        # node --test --test-concurrency=1 tests/*.test.ts
 - 读图：用户可通过「优先用主模型读图」复选框选择——勾选且宿主提供 `ctx.tools.registerMultimodal` 时由主模型直接看原生图片块（不调用远端读模型）；取消勾选或宿主不支持时自动回退到配置的远端视觉模型。插件只能检测宿主是否提供原生多模态接口，无法探测当前主模型本身是否具备视觉能力；若主模型不能看图，请取消勾选并配置兼容 `/v1/chat/completions` 的远端视觉模型。原生模式单图限 PNG/JPEG/WebP ≤ 4 MiB、单次合计 ≤ 16 MiB、文字资料 ≤ 64 KiB。
 - 读视频一律先抽帧成 JPEG 再按读图路径处理（主模型或远端视觉模型）；自动选帧基于低分辨率网格变化，可能遗漏极短画面；`coverage.timelineComplete` 恒为 `false`，自动聚焦热区只表示持续局部变化，不代表语义重要性。
 - 短期媒体引用仅用于同一插件进程内的会话交接，临时文件在插件 `data/media/`，有效期内有权限访问该插件数据目录的人仍可读取这些文件；请限制对 `plugins/omni/data/` 的访问，并及时释放或等待过期/应用新设置清理。
+- 资产库索引与托管文件位于工作区内（`.omni-assets/index.json` 与 `<libraryDir>/files/`），有工作区访问权限的人可读取；自动收录的外部引用只保存路径不复制文件，不保留历史版本，删除外部资产默认不会删除源文件。单文件上限受设置约束（默认 64 MiB，页面/上传均校验），大文件上传会完整读入内存后再写入，请避免在内存紧张时上传接近上限的文件。
 - 不包含任何本地 TTS/ASR 推理、生图模型、唱歌模型或本地视觉理解模型；语音/唱歌/ComfyUI 调用远程 HTTP API，视觉理解由远端模型或宿主主模型原生多模态完成。
 - Git 子插件的本机 `system` 后端依赖宿主机器的 git（非交互环境不会弹出凭据输入，私有远程仓库请预先配置凭据助手/SSH 密钥/令牌）；`builtin` 后端不依赖 git，但只覆盖本地常用操作，不读取 packfile、不执行 hooks、不处理合并/冲突与网络操作。仓库路径全部限制在配置的仓库根目录内；远程 URL 与分支名均做参数校验并拒绝以 `-` 开头，避免被 git CLI 当作选项。
 

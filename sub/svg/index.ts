@@ -67,7 +67,26 @@ export async function apply(ctx: PluginContext): Promise<void> {
         const resolved = await parent.resolveWorkspacePath(relative);
         await mkdir(dirname(resolved.full), { recursive: true });
         await writeFile(resolved.full, svg, "utf8");
-        return { status: "ok", path: resolved.relativePath, bytes: info.bytes, ...(info.width ? { width: info.width } : {}), ...(info.height ? { height: info.height } : {}), ...(info.viewBox ? { viewBox: info.viewBox } : {}) };
+        let assetId: string | undefined;
+        const assetService = ctx.get<any>("omni-assets", false);
+        if (assetService && typeof assetService.autoRegister === "function") {
+          try {
+            const record = await assetService.autoRegister({
+              path: resolved.relativePath,
+              source: "svg",
+              kind: "image",
+              title: filename.replace(/\.svg$/i, ""),
+              metadata: {
+                filename,
+                ...(info.width ? { width: info.width } : {}),
+                ...(info.height ? { height: info.height } : {}),
+                ...(info.viewBox ? { viewBox: info.viewBox } : {}),
+              },
+            });
+            if (record && typeof record.id === "string") assetId = record.id;
+          } catch { /* 资产库自动收录失败不影响画图结果 */ }
+        }
+        return { status: "ok", path: resolved.relativePath, bytes: info.bytes, ...(info.width ? { width: info.width } : {}), ...(info.height ? { height: info.height } : {}), ...(info.viewBox ? { viewBox: info.viewBox } : {}), ...(assetId ? { assetId } : {}) };
       } catch (error) {
         return { status: "error", error: errorMessage(error) };
       }
