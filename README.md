@@ -15,6 +15,28 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 - 子插件 ID：`sing`、`svg`、`comfy`、`git`、`toolbox`、`assets`（完整 ID `omni/sing`、`omni/svg`、`omni/comfy`、`omni/git`、`omni/toolbox`、`omni/assets`），父插件 `console.groupChildren: true` 收纳到父级工作区。
 - 语音、视觉模型、唱歌、ComfyUI 均为**远程 API 或主模型原生多模态**，不绑定本机显卡，不包含本地推理模型（只有读视频抽帧 / 音频处理需要本机 `ffmpeg`）。
 
+## 推荐：用 Docker 运行 TTS 与 ASR 服务
+
+插件的「听（ASR）」与「说（TTS）」默认对接 **ZONOS3-mini**，推荐直接使用官方 Docker 镜像 **`youning86/zonos3-mini-cpu:latest`**，一个容器同时提供 ASR 与 TTS（CPU 可运行，默认按需加载模型、空闲卸载）：
+
+```bash
+docker run -d --name zonos3 \
+  --restart unless-stopped \
+  -p 1919:1919 \
+  -v zonos3-data:/data \
+  youning86/zonos3-mini-cpu:latest --only both
+```
+
+- 镜像内置 ASR（SenseVoice）与 TTS（ZONOS3-mini）统一网关，监听容器 `1919` 端口；`/data` 存放模型、默认音色与音色数据，建议挂载持久化卷（上例为命名卷 `zonos3-data`，也可改为宿主机目录如 `-v /path/to/zonos3/data:/data`）。
+- `--only both` 同时启用 ASR 与 TTS；只做语音对话时可用 `--only asr` 或 `--only tts` 单独启用一侧（旧版只启 TTS 时 `/v1/audio/transcriptions` 返回 404）。
+- 首次启动会初始化数据目录，约 800 MB 镜像与模型加载需预留一些时间；可访问 `http://<宿主机IP>:1919/v2/health` 或 `/v1/models` 检查服务是否就绪。
+- 插件设置：
+  - **听 · 远程 ASR**：接口风格选「ZONOS 本地 `/v1/audio/transcriptions`（SenseVoice）」，ASR 地址填 `http://<Docker 宿主机 IP>:1919`（本机为 `http://127.0.0.1:1919`），API Key 留空；
+  - **说 · 远程 TTS**：接口风格选「ZONOS 本地 `/v2/generate`」，TTS 地址填同一个地址，API Key 留空；音色可点「测试连接并获取模型 / 音色」从 `/v2/speakers` 下拉选择，留空则用固定 seed；
+  - 如果 WhaleLife 本身也在 Docker 中且与 `zonos3` 在同一 Docker 网络，地址可填 `http://zonos3:1919`；否则用宿主机局域网 IP + 映射端口。
+- 保存后可在设置页点「测试连接并获取模型」验证；页面对 ZONOS 会分别探测 ASR（固定 SenseVoice）与 TTS 模型/音色列表。
+- 不使用 Docker 时，也可以自行部署兼容 ZONOS `/v1/audio/transcriptions` + `/v2/generate` 的服务，或在设置页切换为 OpenAI 兼容 / DeepSeek 风格的其他 TTS/ASR 服务。
+
 ## 四大功能独立开关
 
 父插件设置页 `/plugins/omni/`（也提供 `/plugins/omni/api/config`、`/plugins/omni/api/apply`、`/plugins/omni/api/probe`、`/plugins/omni/api/status`）顶部有四个独立开关，默认全部开启：
@@ -51,6 +73,8 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 
 ### 听 · 远程 ASR（ZONOS 本地 / OpenAI 兼容 / DeepSeek）
 
+> 推荐直接用 Docker 运行 `youning86/zonos3-mini-cpu:latest` 同时提供 ASR 与 TTS，启动命令与设置见上文「[推荐：用 Docker 运行 TTS 与 ASR 服务](#推荐用-docker-运行-tts-与-asr-服务)」。
+
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
 | `asrStyle` | `zonos` | `zonos`（ZONOS3-mini 本地 ASR，见下）；`openai`：`POST {asrBaseUrl}/v1/audio/transcriptions`（通用 OpenAI 兼容）；`deepseek`：`POST {asrBaseUrl}/v1/tools/asr`（DeepSeek，只接受 16 位 PCM WAV 或 Ogg Opus，≤ 8 MiB / 120 秒） |
@@ -68,6 +92,8 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 - `path` 相对路径按当前工作区根目录解析；绝对路径直接读取（上限 100 MiB）。现有旧配置若仍写着 `asrStyle: "openai"` 指向 ZONOS，可正常工作；改用专用适配只需在设置页把接口风格切到「ZONOS 本地」。
 
 ### 说 · 远程 TTS
+
+> 推荐直接用 Docker 运行 `youning86/zonos3-mini-cpu:latest` 同时提供 ASR 与 TTS，启动命令与设置见上文「[推荐：用 Docker 运行 TTS 与 ASR 服务](#推荐用-docker-运行-tts-与-asr-服务)」。
 
 | 字段 | 默认 | 说明 |
 | --- | --- | --- |
