@@ -196,7 +196,6 @@ ${enableLabels}
 <span id="enableMsg" class="enable-msg" role="status" aria-live="polite"></span>
 </div>
 ${enableHints}
-<p class="muted">一个插件的四大功能：听（远程 ASR）、说（远程 TTS，唱歌见子插件「唱歌」）、读（图片 / 视频 / PDF / 文本）、写（工作区文件 / Shell，SVG 绘画、ComfyUI 与 Git 仓库见对应子插件）。</p>
 <p id="summary" class="hint">工作区：<code>${escapeHtml(snapshot.workspaceRoot)}</code> · TTS / 唱歌音频保存到工作区 audio/ 并返回路径，由 agent 或其它工具调用</p>
 </header>
 ${panel("listen", "听 · 远程 ASR", listenBody)}

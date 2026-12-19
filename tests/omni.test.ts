@@ -212,7 +212,7 @@ test("设置页与配置 API：HTML 渲染、不回显密钥、留空保留密�
   // 启用复选框移到页面标题正下方（四个功能各一个，仅当前选项卡对应项显示），不再位于面板表单里
   const h1Pos = page.body.indexOf("<h1>听说读写</h1>");
   assert.ok(h1Pos > 0);
-  const introPos = page.body.indexOf('<p class="muted">', h1Pos);
+  const introPos = page.body.indexOf('<p id="summary"', h1Pos);
   const titleBlock = page.body.slice(h1Pos, introPos);
   assert.match(titleBlock, /<div class="title-enable" role="group" aria-label="当前功能启用开关">/);
   assert.match(titleBlock, /<label class="enable-line" data-enable-for="listen"><input id="listenEnabled" type="checkbox" checked> <span>启用「听」· ASR（注册 <code>omni_transcribe<\/code>）<\/span><\/label>/);
