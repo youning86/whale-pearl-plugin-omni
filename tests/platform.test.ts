@@ -211,6 +211,13 @@ test("原生多模态输出：图片块、PDF/文本资料（不调远端模型�
     assert.equal(imagePart.data instanceof Uint8Array, true);
     assert.deepEqual(Buffer.from(imagePart.data), pngBytes);
 
+    // 1b) 服务调用方可显式请求原生资料（如消息渠道中心把视频抽帧附给主模型）
+    const service = h.services.get("omni");
+    const serviceNative = await service.read({ base64: PNG.toString("base64"), kind: "image" }, { native: true });
+    assert.equal(serviceNative.text, "");
+    assert.equal(serviceNative.native.images.length, 1);
+    assert.equal(serviceNative.native.images[0].mime, "image/png");
+
     // 2) 原生不支持的 GIF：返回文本错误，不抛异常
     const gifResult = await tool.run({ base64: Buffer.from("GIF89a....", "latin1").toString("base64"), kind: "image" });
     assert.equal(gifResult.receipt.outcome, "failed");

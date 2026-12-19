@@ -323,11 +323,14 @@ export async function apply(ctx: PluginContext): Promise<void> {
     mediaStatus: () => ({ ...mediaStore.summary(), ttlSeconds: settings.mediaTtlSeconds, maxMiB: settings.mediaMaxMiB, totalMiB: settings.mediaTotalMiB }),
     synthesize: async (input: { text: string; voice?: string; language?: string; seed?: number }, options?: { signal?: AbortSignal }) =>
       await synthesize(input, options?.signal ?? ctx.signal),
-    read: async (input: any, options?: { signal?: AbortSignal; sessionId?: string }) => {
+    read: async (input: any, options?: { signal?: AbortSignal; sessionId?: string; native?: boolean }) => {
       const sessionId = typeof options?.sessionId === "string"
         ? options.sessionId
         : (isRecord(input) && typeof input.sessionId === "string" ? input.sessionId : undefined);
-      return await read(input, options?.signal ?? ctx.signal, sessionId, false, true);
+      // 调用方（如消息渠道中心）可请求原生多模态资料（视频抽帧等），由调用方把图片块交给主模型；
+      // 仍需尊重「优先用主模型读图」开关：未勾选时回退远端读模型。
+      const native = options?.native === true && settings.readUseMainModel === true;
+      return await read(input, options?.signal ?? ctx.signal, sessionId, native, true);
     },
     transcribe: async (input: { base64: string; mime?: string; filename?: string; language?: string }, options?: { signal?: AbortSignal }) => {
       const bytes = new Uint8Array(Buffer.from(String(input?.base64 ?? ""), "base64"));
