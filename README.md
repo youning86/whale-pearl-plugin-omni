@@ -13,7 +13,7 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 
 - 插件 ID：`omni`，显示名：**听说读写**，依赖 `web`、`tools`；`sub: [sing, svg, comfy, git, toolbox, assets]`。
 - 子插件 ID：`sing`、`svg`、`comfy`、`git`、`toolbox`、`assets`（完整 ID `omni/sing`、`omni/svg`、`omni/comfy`、`omni/git`、`omni/toolbox`、`omni/assets`），父插件 `console.groupChildren: true` 收纳到父级工作区。
-- 语音、视觉模型、唱歌、ComfyUI 均为**远程 API 或主模型原生多模态**，不绑定本机显卡，不包含本地推理模型（只有读视频抽帧 / 音频处理需要本机 `ffmpeg`）。
+- 语音、视觉模型、唱歌、ComfyUI 均为**远程 API 或主模型原生多模态**，不绑定本机显卡，不包含本地推理模型（只有读视频抽帧 / 音频处理需要本机 `ffmpeg`）。唱歌子插件额外支持外部 Docker 引擎 **`youning86/whale-song-engine:cuda12`**（RVC 翻唱，GPU 推理在独立引擎容器中完成）。
 
 ## 推荐：用 Docker 运行 TTS 与 ASR 服务
 
@@ -237,22 +237,95 @@ docker run -d --name zonos3 \
 ### 唱歌（`sing`）
 
 - 工具：
-  - `omni_sing`（`danger: safe`）：输入 `text`（必填，歌词/文本）、可选 `voice`、`language`、`model`。调远程唱歌 API，始终保存到工作区 `audio/sing-*.wav` 并返回 `path`、`engine`、`style`、`voice`、`mime`、`bytes`、`seconds`；由 agent 或其它工具主动调用并读取文件，不自动发送 QQ 语音。
+  - `omni_sing`（`danger: safe`）：
+    - `custom` / `openai` 风格：输入 `text`（必填，歌词/文本）、可选 `voice`、`language`、`model`。调远程唱歌/歌声合成 API，保存到工作区 `audio/sing-*.wav` 并返回 `path`、`engine: "sing"`、`style`、`voice`、`mime`、`bytes`、`seconds`。
+    - `whale-song` 风格（RVC 翻唱）：输入原曲 `path`（工作区相对路径或工作区内绝对路径）或 `base64`（二选一；base64 时可用 `filename` 标明扩展名），可选 `voice`（挂载声线 ID，例如 `dfy`，留空优先自动选 `dfy`）、`keySemitones`（-12 至 12）、`keepHarmony`、`eqDeblur`、`loudnessMatch`、`instrumental`、`text`（可选标题/说明）。调用 `GET /v1/health`、`GET /v1/voices`、`POST /v1/cover-jobs`（multipart，挂载声线用 `voice.mountedId`，不上传模型/索引），轮询 `GET /v1/cover-jobs/{id}`，下载 `/wav` 或 `/mp3` 并校验大小、SHA-256、WAV 头；保存到工作区 `audio/sing-*.wav` 或 `.mp3`，返回 `path`、`engine: "whale-song"`、`style: "whale-song"`、`voice`、`voiceId`、`remoteJobId`、`mime`、`bytes`、`seconds`，不自动发 QQ。
+  - 所有模式保存的音频都会按父插件资产库开关自动收录（来源 `sing`）；`whale-song` 的标题为「翻唱 · …」，元数据记录声线、引擎任务 ID 与原曲工作区路径。
 - 配置：
   | 字段 | 默认 | 说明 |
   | --- | --- | --- |
   | `enabled` | `true` | 子插件开关（父「说」禁用时也下线） |
-  | `style` | `custom` | `custom`：`{text, voice?, model?, language?, format, ...extraJson}`；`openai`：`{model, input, voice, response_format, ...extraJson}` |
-  | `baseUrl` | `""` | 远程服务根地址 |
-  | `apiKey` | `""` | Bearer 密钥（密钥字段，脱敏保存） |
-  | `path` | `/v1/audio/singing` | 接口路径，可填完整 `http(s)://` URL；`openai` 风格默认 `/v1/audio/speech` |
-  | `model` / `voice` / `language` / `format` | `"" / "" / zh / wav` | 请求参数 |
-  | `maxChars` | `1000` | 歌词/文本最大长度（20–10000） |
-  | `timeoutMs` | `180000` | 超时（5000–600000） |
-  | `extraJson` | `""` | JSON 对象字符串，合并进请求体（可覆盖/补充远程接口字段）；非对象或非法 JSON 会在保存时拒绝 |
+  | `style` | `custom` | `custom`：`{text, voice?, model?, language?, format, ...extraJson}`；`openai`：`{model, input, voice, response_format, ...extraJson}`；`whale-song`：调用 `whale-song-engine/v1` 翻唱引擎 |
+  | `baseUrl` | `""` | 远程服务根地址；`whale-song` 例：`http://192.168.1.11:9880`、`http://127.0.0.1:9881` 或 `http://whale-song-engine:9881` |
+  | `apiKey` | `""` | Bearer 密钥/访问令牌（密钥字段，脱敏保存；引擎未设 `WHALE_SONG_TOKEN` 时留空） |
+  | `path` | `/v1/audio/singing` | 接口路径，可填完整 `http(s)://` URL；`openai` 风格默认 `/v1/audio/speech`；`whale-song` 固定使用 `/v1/health`、`/v1/voices`、`/v1/cover-jobs`，忽略此项 |
+  | `model` / `voice` / `language` / `format` | `"" / "" / zh / wav` | 请求参数；`whale-song` 下 `voice` 为挂载声线 ID，`format` 可选 `wav` 或 `mp3`（MP3 不存在时回退 WAV） |
+  | `maxChars` | `1000` | 歌词/文本最大长度（20–10000；仅 custom/openai） |
+  | `timeoutMs` | `600000` | 总超时（5000–3600000）；`whale-song` 翻唱耗时较长，建议 600000–1800000 |
+  | `keySemitones` | `0` | `whale-song` 默认升降调（-12 至 12） |
+  | `keepHarmony` / `eqDeblur` / `loudnessMatch` / `instrumental` | `false / true / true / true` | `whale-song` 处理开关：保留原曲和声 / EQ + 去伪影 / 自动响度平衡 / 混入伴奏 |
+  | `extraJson` | `""` | JSON 对象字符串，合并进 custom/openai 请求体（可覆盖/补充远程接口字段）；非对象或非法 JSON 会在保存时拒绝 |
 - 旧配置里遗留的 `defaultPeer` / `keepAudio` 会被忽略，不再出现在页面或保存后的配置中。
-- 响应支持直接音频字节、JSON 里的 `audio_base64`/`audioBase64`/`audio`/`data.audio`/`data`（base64），或 JSON 里 `url` 再下载。
+- custom/openai 响应支持直接音频字节、JSON 里的 `audio_base64`/`audioBase64`/`audio`/`data.audio`/`data`（base64），或 JSON 里 `url` 再下载。
 - 适配器思路：任意远程唱歌/歌声合成服务只需给出地址、路径、字段名（`extraJson` 可用于映射服务要求的额外字段）。
+
+#### 使用鲸鱼歌声引擎（`youning86/whale-song-engine:cuda12`）
+
+在唱歌子插件设置页把「接口风格」选为 **鲸鱼歌声引擎（whale-song-engine/v1，RVC 翻唱）**。镜像只含运行环境与引擎，**不包含模型权重和声线**，需要单独下载并挂载到宿主机 `/models`：
+
+```bash
+docker pull youning86/whale-song-engine:cuda12
+
+mkdir -p whale-song-models/{msst,rvc/pretrained_v2,rvc/hubert_base,rvc/rmvpe,voices/dfy}
+mkdir -p whale-song-data
+```
+
+`whale-song-models/` 挂载到容器 `/models:ro`，目录结构：
+
+```text
+whale-song-models/
+├── msst/MelBandRoformer_kim.ckpt                 # MSST 人声分离，913,106,900 字节
+├── rvc/
+│   ├── pretrained_v2/{f0G40k.pth,f0D40k.pth}     # RVC v2 40k 预训练
+│   ├── hubert_base/{config.json,preprocessor_config.json,pytorch_model.bin}
+│   └── rmvpe/rmvpe.pt
+└── voices/dfy/                                   # 内置大肥鱼声线（插件自动识别）
+    ├── yu01.pth                                  # 55,193,472 字节
+    └── yu01_added_IVF902_Flat_nprobe_4_yu01_v2.index  # 111,206,619 字节
+whale-song-data/                                  # 挂载到容器 /data（可写）
+```
+
+下载命令（也可打开链接手动下载并改成上述文件名）：
+
+```bash
+# 大肥鱼声线（ModelScope，CC BY-NC-SA 4.0）
+curl -L -o whale-song-models/voices/dfy/yu01.pth \
+  "https://modelscope.cn/models/seed200/MYSIR_DFY_YU1/resolve/d2315a3b91719c0b6086b974ca440c25db258bc0/yu01.pth"
+curl -L -o whale-song-models/voices/dfy/yu01_added_IVF902_Flat_nprobe_4_yu01_v2.index \
+  "https://modelscope.cn/models/seed200/MYSIR_DFY_YU1/resolve/d2315a3b91719c0b6086b974ca440c25db258bc0/yu01_added_IVF902_Flat_nprobe_4_yu01_v2.index"
+# MSST 人声分离（Hugging Face: KimberleyJSN/melbandroformer）
+curl -L -o whale-song-models/msst/MelBandRoformer_kim.ckpt \
+  "https://huggingface.co/KimberleyJSN/melbandroformer/resolve/main/MelBandRoformer.ckpt"
+# RVC 基础权重（Hugging Face: lj1995/VoiceConversionWebUI）
+curl -L -o whale-song-models/rvc/pretrained_v2/f0G40k.pth \
+  "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/pretrained_v2/f0G40k.pth"
+curl -L -o whale-song-models/rvc/pretrained_v2/f0D40k.pth \
+  "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/pretrained_v2/f0D40k.pth"
+for f in config.json preprocessor_config.json pytorch_model.bin; do
+  curl -L -o "whale-song-models/rvc/hubert_base/$f" \
+    "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/hubert_base/$f"
+done
+curl -L -o whale-song-models/rvc/rmvpe/rmvpe.pt \
+  "https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.pt"
+```
+
+固定校验值：`yu01.pth` = `736cf9b393e3bd98e1829d443debc678a23c527e18c87104964917e7d790b391`；index = `be36478d2e4e6f821f5e72aa4baa4d09faae2378b7dfcebf52b90f87407bf9e6`；`MelBandRoformer_kim.ckpt` = `87201f4d31afb5bc79993230fc49446918425574db48c01c405e44f365c7559e`。
+
+启动引擎并挂载：
+
+```bash
+docker run -d --name whale-song-engine --restart unless-stopped \
+  --gpus all --shm-size 2g \
+  -p 9880:9880 -p 127.0.0.1:9881:9881 \
+  -v "$(pwd)/whale-song-models:/models:ro" \
+  -v "$(pwd)/whale-song-data:/data" \
+  youning86/whale-song-engine:cuda12
+```
+
+- `-v` 挂载源必须是包含 `msst/`、`rvc/`、`voices/` 的那一层目录；Windows 可写 `-v <盘符>:/whale-song/models:/models:ro -v <盘符>:/whale-song/data:/data`。
+- **接入地址**：WhaleLife 与引擎同在 Docker 且接入同一 `whale-net` 时填 `http://whale-song-engine:9881`（免令牌）；WhaleLife 直接运行时填 `http://127.0.0.1:9881` 或 `http://127.0.0.1:9880`；跨机或同机走宿主机 LAN IP 时填 `http://<宿主机IP>:9880`。若引擎设置了 `WHALE_SONG_TOKEN`，`9880` 请求需要在 `apiKey` 填相同令牌；`9881` 免令牌。
+- **声线**：大肥鱼放到 `models/voices/dfy/yu01.pth` 与 index 后，`omni_sing` 可直接用默认 `dfy`；自定义声线可放到 `models/voices/<id>/`（`.pth` + 可选 `.index`），在工具参数 `voice` 或配置 `voice` 填 `<id>`。目前固定自动识别的大肥鱼声线会校验固定 SHA-256；其它挂载声线按 `/v1/voices` 返回的模型哈希传给引擎校验。
+- **调用示例**：把原曲放到工作区（如 `songs/demo.mp3`），调用 `omni_sing({ "path": "songs/demo.mp3" })`；或 `omni_sing({ "base64": "...", "filename": "demo.mp3", "voice": "dfy", "keySemitones": 2 })`。也可从 `/v1/voices` 获取声线列表后选择其它挂载声线。
 
 ### SVG 绘画（`svg`）
 
@@ -466,7 +539,7 @@ npm run check   # tsc --noEmit
 npm test        # node --test --test-concurrency=1 tests/*.test.ts
 ```
 
-测试覆盖：配置 sanitize / 脱敏 / 合并（含主模型读图复选框、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），**设置页测试连接**（`normalizeBaseUrl` 裸 IP/域名、ZONOS `/v1/models` + `/v2/speakers` 与 ASR 固定 SenseVoice、OpenAI 模型与音色接口/内置回退、DeepSeek 内置音色与 401 鉴权失败、部分失败警告、取消与无效地址、API 使用未保存地址/令牌且不回退覆盖已保存配置、页面按钮与下拉框），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）。**原生多模态**：复选框勾选/取消/旧宿主回退与工具即时重注册、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（设置页自定义路径 > 工具管理本地路径 > 自定义下载 > 固定清单 > 系统 PATH）、页面与 API（POST 状态读取）、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。**自定义工具与来源选择**：raw/zip/gzip 上传与 URL 获取、自动识别与 SHA-256 校验、ffmpeg/git 自定义版本合并到内置卡片、`ffprobe(.exe)` 自动登记、参数/平台隔离/删除、内置 FFmpeg/Git 预置 URL 官方清单 vs 自定义 URL vs 本地路径（持久化/重建保留/清除）、上传/URL API 与页面脚本语法（含二进制上传头）。**资产库**：配置/类型/MIME/标签清理，`AssetLibrary` 字节保存与托管文件、外部路径登记与同路径 upsert、用户元数据保留与显式覆盖、列表筛选/搜索/排序/分页/统计、文档预览、缺失标记、托管删除与外部源文件保留/同时删除、越界/符号链接/不支持类型/空文件/超限拒绝、索引损坏备份恢复；子插件页面/API/5 个工具/服务注册、页面脚本语法、启用开关即时下线、上传原始字节流与导入、详情/更新/列表/GET 文件（含 Range/下载/错误）、自动收录服务开关与类型过滤、SVG/ComfyUI/唱歌/Agent 文档写入与编辑的端到端自动收录及 `assetId` 返回。
+测试覆盖：配置 sanitize / 脱敏 / 合并（含主模型读图复选框、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），**设置页测试连接**（`normalizeBaseUrl` 裸 IP/域名、ZONOS `/v1/models` + `/v2/speakers` 与 ASR 固定 SenseVoice、OpenAI 模型与音色接口/内置回退、DeepSeek 内置音色与 401 鉴权失败、部分失败警告、取消与无效地址、API 使用未保存地址/令牌且不回退覆盖已保存配置、页面按钮与下拉框），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）；**鲸鱼歌声引擎**协议解析、挂载声线选择、multipart 提交/轮询/下载与大小/SHA-256/WAV 校验、MP3 回退 WAV、401/失败/超时处理、工作区 path/base64 原曲与路径越界拒绝。**原生多模态**：复选框勾选/取消/旧宿主回退与工具即时重注册、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（设置页自定义路径 > 工具管理本地路径 > 自定义下载 > 固定清单 > 系统 PATH）、页面与 API（POST 状态读取）、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。**自定义工具与来源选择**：raw/zip/gzip 上传与 URL 获取、自动识别与 SHA-256 校验、ffmpeg/git 自定义版本合并到内置卡片、`ffprobe(.exe)` 自动登记、参数/平台隔离/删除、内置 FFmpeg/Git 预置 URL 官方清单 vs 自定义 URL vs 本地路径（持久化/重建保留/清除）、上传/URL API 与页面脚本语法（含二进制上传头）。**资产库**：配置/类型/MIME/标签清理，`AssetLibrary` 字节保存与托管文件、外部路径登记与同路径 upsert、用户元数据保留与显式覆盖、列表筛选/搜索/排序/分页/统计、文档预览、缺失标记、托管删除与外部源文件保留/同时删除、越界/符号链接/不支持类型/空文件/超限拒绝、索引损坏备份恢复；子插件页面/API/5 个工具/服务注册、页面脚本语法、启用开关即时下线、上传原始字节流与导入、详情/更新/列表/GET 文件（含 Range/下载/错误）、自动收录服务开关与类型过滤、SVG/ComfyUI/唱歌/Agent 文档写入与编辑的端到端自动收录及 `assetId` 返回。
 
 ## 限制与安全说明
 
@@ -480,7 +553,7 @@ npm test        # node --test --test-concurrency=1 tests/*.test.ts
 - 读视频一律先抽帧成 JPEG 再按读图路径处理（主模型或远端视觉模型）；自动选帧基于低分辨率网格变化，可能遗漏极短画面；`coverage.timelineComplete` 恒为 `false`，自动聚焦热区只表示持续局部变化，不代表语义重要性。
 - 短期媒体引用仅用于同一插件进程内的会话交接，临时文件在插件 `data/media/`，有效期内有权限访问该插件数据目录的人仍可读取这些文件；请限制对 `plugins/omni/data/` 的访问，并及时释放或等待过期/应用新设置清理。
 - 资产库索引与托管文件位于工作区内（`.omni-assets/index.json`、公共 `<libraryDir>/files/` 与各人格 `<libraryDir>/<人格名>-<唯一后缀>/`），有工作区访问权限的人可读取；自动收录的外部引用只保存路径不复制文件，不保留历史版本，删除外部资产默认不会删除源文件。单文件上限受设置约束（默认 64 MiB，页面/上传均校验），大文件上传会完整读入内存后再写入，请避免在内存紧张时上传接近上限的文件。
-- 不包含任何本地 TTS/ASR 推理、生图模型、唱歌模型或本地视觉理解模型；语音/唱歌/ComfyUI 调用远程 HTTP API，视觉理解由远端模型或宿主主模型原生多模态完成。
+- 不包含任何本地 TTS/ASR 推理、生图模型、唱歌模型或本地视觉理解模型；语音/唱歌/ComfyUI 调用远程 HTTP API，视觉理解由远端模型或宿主主模型原生多模态完成。`youning86/whale-song-engine:cuda12` 是独立 Docker 引擎（含运行环境，不含权重/声线），由用户在引擎宿主机挂载模型后通过 HTTP 调用。
 - Git 子插件的本机 `system` 后端依赖宿主机器的 git（非交互环境不会弹出凭据输入，私有远程仓库请预先配置凭据助手/SSH 密钥/令牌）；`builtin` 后端不依赖 git，但只覆盖本地常用操作，不读取 packfile、不执行 hooks、不处理合并/冲突与网络操作。仓库路径全部限制在配置的仓库根目录内；远程 URL 与分支名均做参数校验并拒绝以 `-` 开头，避免被 git CLI 当作选项。
 
 ## License

@@ -3,8 +3,9 @@
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -284,6 +285,102 @@ test("唱歌工具：远端 401 错误以结果返回", async () => {
       const result = await h.tools.get("omni_sing").run({ text: "x" });
       assert.equal(result.status, "error");
       assert.match(result.error, /HTTP 401.*鉴权失败.*bad key/);
+      h.dispose();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+test("唱歌子插件 whale-song 模式：通过工作区原曲调用 whale-song-engine 并保存成品", async () => {
+  const wav = wavBytes(0.25);
+  const wavSha = createHash("sha256").update(wav).digest("hex");
+  const source = Buffer.from("fake-audio-bytes");
+  const sourceSha = createHash("sha256").update(source).digest("hex");
+  let submitted: any;
+  let idem = "";
+  await withServer(async (req, body, res) => {
+    if (req.url === "/v1/health") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ protocol: "whale-song-engine/v1", status: "ready", version: "1.0.0", capabilities: { cover: true, training: false }, limits: { maxUploadBytes: 100000 } }));
+      return;
+    }
+    if (req.url === "/v1/voices") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ protocol: "whale-song-engine/v1", voices: [{ id: "dfy", name: "大肥鱼", model: { filename: "yu01.pth", sizeBytes: 20, sha256: "a".repeat(64) } }] }));
+      return;
+    }
+    if (req.url === "/v1/cover-jobs" && req.method === "POST") {
+      assert.equal(req.headers.authorization, "Bearer eng-token");
+      idem = req.headers["idempotency-key"] ?? "";
+      const form = await new Response(body, { headers: { "content-type": req.headers["content-type"] } }).formData();
+      submitted = JSON.parse(String(form.get("request")));
+      const upload = form.get("source") as any;
+      assert.match(upload.name, /^(demo|inline)\.mp3$/);
+      assert.equal(upload.size, source.length);
+      res.writeHead(202, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ jobId: "cv_omni_1" }));
+      return;
+    }
+    if (req.url === "/v1/cover-jobs/cv_omni_1") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ id: "cv_omni_1", status: "completed", progress: 100, result: { wav: { sizeBytes: wav.length, sha256: wavSha, durationSec: 0.25 } } }));
+      return;
+    }
+    if (req.url === "/v1/cover-jobs/cv_omni_1/wav") {
+      res.writeHead(200, { "Content-Type": "audio/wav", "X-Whale-Size-Bytes": String(wav.length), "X-Whale-Sha256": wavSha, "X-Whale-Duration-Sec": "0.25" });
+      res.end(wav);
+      return;
+    }
+    res.writeHead(404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: { code: "not_found", message: "not found" } }));
+  }, async (baseUrl) => {
+    const dir = await mkdtemp(join(tmpdir(), "omni-sing-whale-"));
+    try {
+      const { service } = parentService(dir);
+      const h = makeCtx({
+        configs: { "config.json": { enabled: true, style: "whale-song", baseUrl, apiKey: "eng-token", voice: "dfy", format: "wav", timeoutMs: 10000 } },
+        services: { omni: service },
+      });
+      await mkdir(join(dir, "songs"), { recursive: true });
+      await writeFile(join(dir, "songs", "demo.mp3"), source);
+      await applySing(h.ctx);
+      const page = await callHandler(h.pages.get("/plugins/omni/sing/")!.handler);
+      assert.match(page.body, /鲸鱼歌声引擎（whale-song-engine\/v1，RVC 翻唱）/);
+      assert.match(page.body, /youning86\/whale-song-engine:cuda12/);
+      const tool = h.tools.get("omni_sing");
+      assert.ok(tool.schema.properties.path);
+      assert.ok(tool.schema.properties.base64);
+      const result = await tool.run({ path: "songs/demo.mp3", keySemitones: 2 });
+      assert.equal(result.status, "ok");
+      assert.equal(result.engine, "whale-song");
+      assert.equal(result.style, "whale-song");
+      assert.equal(result.voice, "大肥鱼");
+      assert.equal(result.voiceId, "dfy");
+      assert.equal(result.remoteJobId, "cv_omni_1");
+      assert.match(result.path, /^audio\/sing-.*\.wav$/);
+      assert.equal(result.bytes, wav.length);
+      assert.ok(result.seconds > 0);
+      assert.equal(Buffer.compare(await readFile(join(dir, result.path)), wav), 0);
+      assert.equal(submitted.protocol, "whale-song-engine/v1");
+      assert.equal(submitted.outputKind, "full");
+      assert.equal(submitted.source.filename, "demo.mp3");
+      assert.equal(submitted.source.sizeBytes, source.length);
+      assert.equal(submitted.source.sha256, sourceSha);
+      assert.equal(submitted.voice.mountedId, "dfy");
+      assert.equal(submitted.voice.modelSha256, "a".repeat(64));
+      assert.equal(submitted.processing.keySemitones, 2);
+      assert.ok(idem);
+
+      const viaBase64 = await tool.run({ base64: source.toString("base64"), filename: "inline.mp3", voice: "大肥鱼" });
+      assert.equal(viaBase64.status, "ok");
+      assert.equal(viaBase64.engine, "whale-song");
+      const missingSource = await tool.run({ text: "没有给原曲" });
+      assert.equal(missingSource.status, "error");
+      assert.match(missingSource.error, /需要提供原曲音频/);
+      const traversal = await tool.run({ path: "../outside.mp3" });
+      assert.equal(traversal.status, "error");
+      assert.match(traversal.error, /路径越界/);
       h.dispose();
     } finally {
       await rm(dir, { recursive: true, force: true });

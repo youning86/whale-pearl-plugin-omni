@@ -6,7 +6,7 @@
 import { detailOf, describeFetchError, errorMessage, isRecord, normalizeBaseUrl, text, whole, bool } from "../../shared/http.ts";
 import { wavInfo } from "../../shared/audio.ts";
 
-export type SingStyle = "custom" | "openai";
+export type SingStyle = "custom" | "openai" | "whale-song";
 export type SingConfig = {
   enabled: boolean;
   style: SingStyle;
@@ -20,6 +20,11 @@ export type SingConfig = {
   timeoutMs: number;
   maxChars: number;
   extraJson: string;
+  keySemitones: number;
+  keepHarmony: boolean;
+  eqDeblur: boolean;
+  loudnessMatch: boolean;
+  instrumental: boolean;
 };
 
 export const SING_DEFAULTS: SingConfig = {
@@ -32,19 +37,25 @@ export const SING_DEFAULTS: SingConfig = {
   voice: "",
   language: "zh",
   format: "wav",
-  timeoutMs: 180000,
+  timeoutMs: 600000,
   maxChars: 1000,
   extraJson: "",
+  keySemitones: 0,
+  keepHarmony: false,
+  eqDeblur: true,
+  loudnessMatch: true,
+  instrumental: true,
 };
 
 export function normalizeSingConfig(raw: unknown): SingConfig {
   const source = isRecord(raw) ? raw : {};
-  const style: SingStyle = source.style === "openai" ? "openai" : "custom";
+  const style: SingStyle = source.style === "openai" ? "openai" : source.style === "whale-song" ? "whale-song" : "custom";
   const rawPath = text(source.path, SING_DEFAULTS.path, 500).trim();
   const defaultPath = style === "openai" ? "/v1/audio/speech" : "/v1/audio/singing";
   let path = rawPath || defaultPath;
   if (!/^https?:\/\//i.test(path) && !path.startsWith("/")) path = "/" + path;
   const format = text(source.format, "wav", 20).trim().toLowerCase() || "wav";
+  const semitones = Number(source.keySemitones);
   return {
     enabled: bool(source.enabled, SING_DEFAULTS.enabled),
     style,
@@ -55,9 +66,14 @@ export function normalizeSingConfig(raw: unknown): SingConfig {
     voice: text(source.voice, "", 120).trim(),
     language: text(source.language, SING_DEFAULTS.language, 16).trim() || SING_DEFAULTS.language,
     format,
-    timeoutMs: whole(source.timeoutMs, SING_DEFAULTS.timeoutMs, 5000, 600000),
+    timeoutMs: whole(source.timeoutMs, SING_DEFAULTS.timeoutMs, 5000, 3600000),
     maxChars: whole(source.maxChars, SING_DEFAULTS.maxChars, 20, 10000),
     extraJson: text(source.extraJson, "", 8000),
+    keySemitones: Number.isFinite(semitones) ? Math.max(-12, Math.min(12, Math.round(semitones))) : SING_DEFAULTS.keySemitones,
+    keepHarmony: bool(source.keepHarmony, SING_DEFAULTS.keepHarmony),
+    eqDeblur: bool(source.eqDeblur, SING_DEFAULTS.eqDeblur),
+    loudnessMatch: bool(source.loudnessMatch, SING_DEFAULTS.loudnessMatch),
+    instrumental: bool(source.instrumental, SING_DEFAULTS.instrumental),
   };
 }
 
@@ -67,8 +83,11 @@ export type SingAudio = {
   bytes: number;
   sampleRate: number;
   voice: string;
-  engine: "sing";
+  engine: "sing" | "whale-song";
   style: SingStyle;
+  voiceId?: string;
+  remoteJobId?: string;
+  seconds?: number;
 };
 
 export type SingFetch = (url: string, init?: any) => Promise<any>;
