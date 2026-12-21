@@ -7,6 +7,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import type { PluginContext, ToolDefinitionLike } from "../../shared/context.ts";
 import { errorMessage } from "../../shared/http.ts";
+import { assetTargetFromSession } from "../../shared/file-type.ts";
 import { registerSubpage, mergeSecretInput, type SubField } from "../../shared/subpage.ts";
 import { secondsOfWav, wavInfo } from "../../shared/audio.ts";
 import { normalizeSingConfig, synthesizeSing, SING_DEFAULTS, parseExtraJson, type SingAudio, type SingConfig } from "./sing.ts";
@@ -191,17 +192,15 @@ export async function apply(ctx: PluginContext): Promise<void> {
         const seconds = audio.seconds ?? (info ? secondsOfWav(audio.bytes, info.rate) : undefined);
         const assetTitle = cfg.style === "whale-song" ? `翻唱 · ${titleBase.slice(0, 40)}` : `演唱 · ${textValue.slice(0, 40)}`;
         let assetId: string | undefined;
-        const assetService = ctx.get<any>("omni-assets", false);
-        if (assetService && typeof assetService.autoRegister === "function") {
+        if (ctx.assets && typeof ctx.assets.registerFile === "function") {
           try {
-            const record = await assetService.autoRegister({
-              path: relativePath,
+            const record = await ctx.assets.registerFile({
+              ...assetTargetFromSession(session),
+              path: fullPath,
               source: "sing",
               kind: "audio",
               title: assetTitle,
               prompt: promptBase,
-              ...(typeof session?.entityId === "string" && session.entityId.trim() ? { entityId: session.entityId.trim() } : {}),
-                ...(typeof session?.personaId === "string" && session.personaId.trim() ? { personaId: session.personaId.trim() } : {}),
               metadata: {
                 engine: audio.engine,
                 style: audio.style,
@@ -216,7 +215,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
               },
             });
             if (record && typeof record.id === "string") assetId = record.id;
-          } catch { /* 资产库自动收录失败不影响唱歌结果 */ }
+          } catch { /* 内核资产登记失败不影响唱歌结果 */ }
         }
         return {
           status: "ok",

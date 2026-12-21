@@ -2,39 +2,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
-/** 资产库子插件配置与类型辅助；实际资产存储与索引由内核 ctx.assets 统一管理。 */
-import { bool, isRecord, text } from "../../shared/http.ts";
-
+/** 文件扩展名类型识别（omni 工具自动登记资产时使用；资产存储与索引由内核 ctx.assets 负责）。 */
 export type AssetKind = "image" | "audio" | "document";
-export type AssetScope = "public" | "entity" | "plugin" | "temporary";
-
-export type AssetConfig = {
-  enabled: boolean;
-  autoComfy: boolean;
-  autoSvg: boolean;
-  autoSing: boolean;
-  autoDocuments: boolean;
-};
-
-export const ASSET_DEFAULTS: AssetConfig = {
-  enabled: true,
-  autoComfy: true,
-  autoSvg: true,
-  autoSing: true,
-  autoDocuments: true,
-};
-
-export function normalizeAssetConfig(raw: unknown): AssetConfig {
-  const source = isRecord(raw) ? raw : {};
-  return {
-    enabled: bool(source.enabled, ASSET_DEFAULTS.enabled),
-    autoComfy: bool(source.autoComfy, ASSET_DEFAULTS.autoComfy),
-    autoSvg: bool(source.autoSvg, ASSET_DEFAULTS.autoSvg),
-    autoSing: bool(source.autoSing, ASSET_DEFAULTS.autoSing),
-    autoDocuments: bool(source.autoDocuments, ASSET_DEFAULTS.autoDocuments),
-  };
-}
-
 export type AssetFileType = { kind: AssetKind; mime: string; ext: string };
 
 const FILE_TYPES: Record<string, AssetFileType> = {
@@ -76,29 +45,10 @@ export function fileTypeOf(nameOrExt: string): AssetFileType | null {
   return FILE_TYPES[ext] ?? null;
 }
 
-export function cleanAssetTitle(value: unknown, fallback: string): string {
-  const raw = typeof value === "string" ? value.replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim() : "";
-  return (raw || fallback).slice(0, 160);
-}
-
-export function normalizeAssetTags(value: unknown): string[] {
-  const source = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[,，;；\n]/) : [];
-  const out: string[] = [];
-  for (const item of source) {
-    if (typeof item !== "string" && typeof item !== "number") continue;
-    const tag = String(item).trim().replace(/^#+/, "").replace(/\s+/g, " ").trim().slice(0, 40);
-    if (!tag) continue;
-    if (!out.includes(tag)) out.push(tag);
-    if (out.length >= 24) break;
-  }
-  return out;
-}
-
-export function normalizeAssetSource(value: unknown, fallback = "agent"): string {
-  const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
-  return /^[a-z0-9][a-z0-9_-]{0,31}$/.test(raw) ? raw : fallback;
-}
-
-export function textValue(value: unknown, fallback = ""): string {
-  return text(value, fallback, 400).trim();
+export function assetTargetFromSession(session: any): Record<string, unknown> {
+  const entityId = typeof session?.entityId === "string" ? session.entityId.trim() : "";
+  if (entityId) return { scope: "entity", entityId };
+  const personaId = typeof session?.personaId === "string" ? session.personaId.trim() : "";
+  if (/^ent_[A-Za-z0-9_-]+$/.test(personaId)) return { scope: "entity", entityId: personaId };
+  return { scope: "plugin" };
 }

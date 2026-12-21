@@ -1,6 +1,6 @@
 # 听说读写（whalelife-plugin-omni）
 
-WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说（远程 TTS）**、**读（图片 / 视频 / PDF / 文本）**、**写（工作区文件 / Shell）** 四个功能收进一个父插件，并附带六个派生子插件（唱歌、SVG 绘画、ComfyUI、Git 仓库、工具管理、资产库）：
+WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说（远程 TTS）**、**读（图片 / 视频 / PDF / 文本）**、**写（工作区文件 / Shell）** 四个功能收进一个父插件，并附带五个派生子插件（唱歌、SVG 绘画、ComfyUI、Git 仓库、工具管理）；资产由内核资产库直接托管，omni 只负责把产出文件路径登记给内核：
 
 | 功能 | 说明 | 派生子插件 |
 | --- | --- | --- |
@@ -9,10 +9,9 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 | 读 `read` | 图片 / 视频 / PDF / 文本；支持**原生多模态**（主模型直接接收图片块）或远程多模态模型；视频智能选帧、全景 + 局部变化细节、拼图、裁剪、时间续看 + 可选 ASR 音轨转写，PDF 提取文本 | — |
 | 写 `write` | 工作区文件读写 / 精确编辑 / 列目录 + Shell 执行（可配置工作区根目录，越界拒绝） | **SVG 绘画** `svg`、**ComfyUI** `comfy`、**Git 仓库** `git` |
 | 基础设施 | **不预置任何外部工具二进制**；按固定清单下载、校验、管理 FFmpeg / Git 到插件 `data/tools`，供「读/听」视频处理与 Git 子插件优先使用 | **工具管理** `toolbox` |
-| 资产库（管理） | 内核级资产库 `ctx.assets` 的 omni 适配：画廊 `/plugins/omni/assets/`（筛选/搜索/收藏/预览/下载/上传/导入/删除）、Agent 资产工具与自动收录开关 | **资产库** `assets` |
 
-- 插件 ID：`omni`，显示名：**听说读写**，依赖 `web`、`tools`；`sub: [sing, svg, comfy, git, toolbox, assets]`。
-- 子插件 ID：`sing`、`svg`、`comfy`、`git`、`toolbox`、`assets`（完整 ID `omni/sing`、`omni/svg`、`omni/comfy`、`omni/git`、`omni/toolbox`、`omni/assets`），父插件 `console.groupChildren: true` 收纳到父级工作区。
+- 插件 ID：`omni`，显示名：**听说读写**，依赖 `web`、`tools`；`sub: [sing, svg, comfy, git, toolbox]`。
+- 子插件 ID：`sing`、`svg`、`comfy`、`git`、`toolbox`（完整 ID `omni/sing`、`omni/svg`、`omni/comfy`、`omni/git`、`omni/toolbox`），父插件 `console.groupChildren: true` 收纳到父级工作区。
 - 语音、视觉模型、唱歌、ComfyUI 均为**远程 API 或主模型原生多模态**，不绑定本机显卡，不包含本地推理模型（只有读视频抽帧 / 音频处理需要本机 `ffmpeg`）。唱歌子插件额外支持外部 Docker 引擎 **`youning86/whale-song-engine:cuda12`**（RVC 翻唱，GPU 推理在独立引擎容器中完成）。
 
 ## 推荐：用 Docker 运行 TTS 与 ASR 服务
@@ -63,8 +62,8 @@ docker run -d --name zonos3 \
 | `omni_read` | 读 | `safe` | 来源 `mediaRef` / `path` / `url` / `base64` 四选一（`mediaRef` 需可信会话 ID，见「短期媒体引用」）；可选 `kind`（`auto/image/video/pdf/text`）、`prompt`、视频参数 `fromSeconds` / `toSeconds` / `atSeconds` / `detail`（`auto/overview/detail`）/ `layout`（`frames/sheet`）/ `focus`（`whole/auto`）/ `maxFrames`（2–8）/ `sampleFps`（1/2/4/6）/ `crop`（0–1 比例的 `x,y,width,height`）。读图与视频抽帧：勾选「优先用主模型读图」且宿主支持原生多模态时返回 `{ content: [text, image...], receipt }` 给主模型直接看；否则回退远端 JSON 模式返回文本结果字段（`kind/filename/text/frames/coverage/detail/layout/focus/crop/sheet/framesMeta...`）。视频一律先由 ffmpeg 智能选帧成 JPEG 再按读图路径处理，并按时间段转写音频；PDF 提取文本，文本直接返回；远端模式下传 `prompt` 时文本/PDF 也交给模型回答 |
 | `omni_file_read` | 写 | `safe` | 读取工作区内文本文件（可选 `maxChars`），返回相对路径、内容、字节数、是否截断 |
 | `omni_file_list` | 写 | `safe` | 列出工作区内目录（可选 `depth` 1–4，默认 1；最多 500 项） |
-| `omni_file_write` | 写 | `ask` | 在工作区内新建/覆盖写入文本文件（自动创建父目录，上限 10 MiB）；资产库启用且自动收录文档开启时，写入的文档类文件（md/txt/html/json/csv/pdf/docx 等）自动登记为资产并返回 `assetId` |
-| `omni_file_edit` | 写 | `ask` | 精确查找替换（`oldText` 非空；默认要求唯一匹配，`replaceAll=true` 全部替换）；编辑的文档自动更新对应资产记录并返回 `assetId` |
+| `omni_file_write` | 写 | `ask` | 在工作区内新建/覆盖写入文本文件（自动创建父目录，上限 10 MiB）；写入的文档类文件（md/txt/html/json/csv/pdf/docx 等）自动登记到内核资产库并返回 `assetId` |
+| `omni_file_edit` | 写 | `ask` | 精确查找替换（`oldText` 非空；默认要求唯一匹配，`replaceAll=true` 全部替换）；编辑的文档自动更新内核资产记录并返回 `assetId` |
 | `omni_shell_exec` | 写 | `ask` | 在工作区内按系统默认 Shell 执行命令（`command`、可选 `cwd`、`timeoutSeconds`），返回 `exitCode`/`stdout`/`stderr`/`timedOut`/`truncated`；超时/取消会结束进程树 |
 
 ## 父插件配置
@@ -240,7 +239,7 @@ docker run -d --name zonos3 \
   - `omni_sing`（`danger: safe`）：
     - `custom` / `openai` 风格：输入 `text`（必填，歌词/文本）、可选 `voice`、`language`、`model`。调远程唱歌/歌声合成 API，保存到工作区 `audio/sing-*.wav` 并返回 `path`、`engine: "sing"`、`style`、`voice`、`mime`、`bytes`、`seconds`。
     - `whale-song` 风格（RVC 翻唱）：输入原曲 `path`（工作区相对路径或工作区内绝对路径）或 `base64`（二选一；base64 时可用 `filename` 标明扩展名），可选 `voice`（挂载声线 ID，例如 `dfy`，留空优先自动选 `dfy`）、`keySemitones`（-12 至 12）、`keepHarmony`、`eqDeblur`、`loudnessMatch`、`instrumental`、`text`（可选标题/说明）。调用 `GET /v1/health`、`GET /v1/voices`、`POST /v1/cover-jobs`（multipart，挂载声线用 `voice.mountedId`，不上传模型/索引），轮询 `GET /v1/cover-jobs/{id}`，下载 `/wav` 或 `/mp3` 并校验大小、SHA-256、WAV 头；保存到工作区 `audio/sing-*.wav` 或 `.mp3`，返回 `path`、`engine: "whale-song"`、`style: "whale-song"`、`voice`、`voiceId`、`remoteJobId`、`mime`、`bytes`、`seconds`，不自动发 QQ。
-  - 所有模式保存的音频都会按父插件资产库开关自动收录（来源 `sing`）；`whale-song` 的标题为「翻唱 · …」，元数据记录声线、引擎任务 ID 与原曲工作区路径。
+  - 所有模式保存的音频都会自动登记到内核资产库（来源 `sing`）；`whale-song` 的标题为「翻唱 · …」，元数据记录声线、引擎任务 ID 与原曲工作区路径。
 - 配置：
   | 字段 | 默认 | 说明 |
   | --- | --- | --- |
@@ -401,42 +400,14 @@ docker run -d --name whale-song-engine --restart unless-stopped \
 - 切换分支：要求已跟踪工作区与 index 均干净，然后按目标树增删改文件、重建 index 并更新 HEAD；未跟踪文件若与目标路径冲突会拒绝切换。
 - 不支持：packfile（如 `git gc` 后）、`.git` 为文件的 worktree/子模块、gitlink 160000、合并/变基/冲突解决、hooks、子模块、reflog，以及所有网络操作。遇到这些场景请把后端设为 `system`（或 `auto` 且本机有 git）。
 
-### 资产库（`assets`）
+### 资产库（已移交内核）
 
-资产库已改为**内核级服务**：资产索引与托管文件由内核 `assets/` 统一管理（`ctx.assets`），公共资产、角色资产、插件资产、临时资产都属于内核资产库。`omni/assets` 子插件现在只保留三件事：
+omni **不再管理资产库**：没有 `assets` 子插件、没有资产索引/托管目录、没有资产设置页，也不再注册 `omni_asset_*` 工具。资产库是内核级服务：
 
-- 在 `/plugins/omni/assets/` 提供内核资产画廊入口（页面数据、上传/导入/预览/下载/删除都调用内核 `/api/assets/*`）；
-- 注册 5 个 Agent 资产工具（通过 `ctx.assets` 读写）；
-- 根据自动收录开关，把 ComfyUI / SVG / 唱歌 / 文档工具产生的文件登记进内核资产库。
-
-资产库子插件自身不受父插件四大功能开关影响（由子插件 `enabled` 开关单独控制；停用后工具下线，但内核资产仍可在画廊与实体档案中查看/管理）。
-
-- **归属规则**：
-  - 角色实体主会话/派生会话中的工具调用会自动写入该实体的**角色资产**（`scope: "entity"` + `entityId`）；
-  - 其它会话/工具调用默认写入插件自己的 **omni 插件资产**（`scope: "plugin"`，顶层插件 ID `omni`）；
-  - 画廊页面上传、导入工作区文件写入**公共资产**（`scope: "public"`），由内核控制台 API 管理；
-  - 调用 `ctx.assets` 创建 `scope: "temporary"` 可得到自动过期的临时资产（默认 24 小时）。
-- **支持类型**：图片 `png/jpg/jpeg/webp/gif/bmp/avif/svg`；音频 `wav/mp3/ogg/opus/flac/m4a/aac`；文档 `md/markdown/txt/rst/html/json/csv/tsv/pdf/docx/doc`。
-- **自动收录**（设置页逐项开关，默认开启，失败只记日志不影响主流程；结果附带 `assetId`）：
-  - ComfyUI 图片 → `source: "comfyui"`，元数据记录 `promptId/seed/checkpoint/width/height/...`；
-  - SVG 图片 → `source: "svg"`；
-  - 唱歌音频 → `source: "sing"`；
-  - 文档写入/编辑 → `source: "document"`，同一路径登记复用同一资产记录（更新大小/哈希/时间，不覆盖用户编辑的标题/备注/收藏）。
-  - 文件路径通过 `ctx.assets.registerFile` 登记为引用（不复制源文件）；`saveBytes/saveText` 由内核写入托管目录。
-- **Agent 工具**（危险级别：列表/详情 `safe`，保存/修改/删除 `ask`）：
-  - `omni_asset_save`：`path` / `base64` / `content` 三选一，支持标题、标签、备注、提示词、收藏、metadata；按会话实体写入角色资产或 omni 插件资产。
-  - `omni_asset_list`：可选 `scope`（`entity/plugin/public/temporary`）、`entityId`、`kind`、`source`、`tag`、`q`、`favorite`、`sort`、`limit`、`offset`；角色会话默认查询当前实体角色资产，其它默认 omni 插件资产。
-  - `omni_asset_get`：按 id 读取元数据（含 `scope`、`ownerId`、`missing` 等）。
-  - `omni_asset_update`：修改标题、标签、备注、提示词、收藏、metadata（公共资产需由内核控制台修改）。
-  - `omni_asset_delete`：删除资产；内核托管文件一并删除，登记引用默认保留源文件（`deleteFile=true` 才删除源文件）；公共资产由内核控制台删除。
-- **页面与接口**：
-  - 页面 `/plugins/omni/assets/`（控制台「资产库」）展示内核资产库全部资产，可按归属/类型/来源/收藏筛选与关键词搜索，支持上传、导入、预览、下载、编辑元数据和删除。
-  - omni 子插件只保留 `POST /plugins/omni/assets/api/status` 与 `POST /plugins/omni/assets/api/config`（配置 `enabled` 与四个自动收录开关），以及 `ctx.provide("omni-assets")` 给其它 omni 子插件调用 `autoRegister` 等。
-  - 资产列表、详情、更新、删除、导入、上传、文件读取由内核 `/api/assets/{status,list,detail,update,delete,import,upload,file}` 提供。
-- **安全与限制**：
-  - 内核资产库索引原子写入，写操作串行；托管文件位于实例根目录 `assets/`，插件门面只能管理自己的插件/临时资产与角色资产，公共资产只读。
-  - 登记的引用文件依赖原文件仍在原路径，不保存历史版本；单文件默认上限 64 MiB；文档文本预览前 8000 字符，不执行文档或 SVG 内脚本。
-  - `omni_speak` 的 TTS 音频与 Shell 命令生成的文件不会自动收录；可调用 `omni_asset_save`（`path`）或页面「导入工作区文件」登记。
+- 内核控制台提供「资产库」页面（`#assets`）和 `/api/assets/*` 接口，统一管理公共资产、角色资产、插件资产与临时资产；
+- 内核注册 `asset_save`、`asset_list`、`asset_get`、`asset_update`、`asset_delete` 工具；
+- 插件通过宿主公开的 `ctx.assets` 生产/管理自己的资产或登记已有路径；
+- omni 的 ComfyUI、SVG 绘画、唱歌、文档写入/编辑工具在产出文件后，直接把文件路径登记到宿主 `ctx.assets`：角色实体会话归入该实体的角色资产，其它会话归入 `omni` 插件资产；登记失败只忽略，不影响主流程。
 
 ### 工具管理（`toolbox`）
 
@@ -485,10 +456,10 @@ docker run -d --name whale-song-engine --restart unless-stopped \
 
 ```
 whalelife-plugin-omni/
-  plugin.yaml            # 父插件清单：id omni，sub [sing, svg, comfy, git, toolbox, assets]，groupChildren
+  plugin.yaml            # 父插件清单：id omni，sub [sing, svg, comfy, git, toolbox]，groupChildren
   index.ts               # 父插件入口：配置、omni 服务、工具、设置页、广播
   package.json / tsconfig.json
-  shared/                # 宿主契约类型、HTTP、音频（WAV/SILK/ffmpeg）、TTS/ASR 客户端、子插件设置页组件
+  shared/                # 宿主契约类型、HTTP、音频（WAV/SILK/ffmpeg）、文件类型识别、TTS/ASR 客户端、子插件设置页组件
   src/
     config.ts            # 配置类型、默认值、sanitize、脱敏、mergeSettings
     tools.ts             # 四大功能工具定义 + 按开关/主模型读图复选框动态注册注销 + 原生多模态输出校验
@@ -507,8 +478,6 @@ whalelife-plugin-omni/
            # 工具/设置页、高层分发、公共校验、本机 git 后端、纯 Node 内置 Git 后端
     toolbox/ (index.ts, page.ts, toolbox.ts, plugin.yaml)
            # 工具管理子插件：固定清单下载/校验/安装/删除 FFmpeg 与 Git，页面 + API + 只读状态工具
-    assets/ (index.ts, page.ts, assets.ts, plugin.yaml)
-           # 资产库子插件：图片/音频/文档资产登记、索引/托管存储、画廊页面 + API + 5 个 Agent 工具 + 自动收录服务
   shared/toolbox.ts      # FFmpeg/Git 固定清单（版本/URL/SHA-256/大小）、安装记录检查与可执行文件解析
   vendor/silk-wasm/      # SILK v3 解码 WASM（QQ/微信语音）；仓库不预置 ffmpeg/git 二进制
   tests/                 # 202 个单元/集成测试（node:test，原生 TS 运行）
@@ -523,7 +492,7 @@ npm run check   # tsc --noEmit
 npm test        # node --test --test-concurrency=1 tests/*.test.ts
 ```
 
-测试覆盖：配置 sanitize / 脱敏 / 合并（含主模型读图复选框、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），**设置页测试连接**（`normalizeBaseUrl` 裸 IP/域名、ZONOS `/v1/models` + `/v2/speakers` 与 ASR 固定 SenseVoice、OpenAI 模型与音色接口/内置回退、DeepSeek 内置音色与 401 鉴权失败、部分失败警告、取消与无效地址、API 使用未保存地址/令牌且不回退覆盖已保存配置、页面按钮与下拉框），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）；**鲸鱼歌声引擎**协议解析、挂载声线选择、multipart 提交/轮询/下载与大小/SHA-256/WAV 校验、MP3 回退 WAV、401/失败/超时处理、工作区 path/base64 原曲与路径越界拒绝。**原生多模态**：复选框勾选/取消/旧宿主回退与工具即时重注册、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（设置页自定义路径 > 工具管理本地路径 > 自定义下载 > 固定清单 > 系统 PATH）、页面与 API（POST 状态读取）、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。**自定义工具与来源选择**：raw/zip/gzip 上传与 URL 获取、自动识别与 SHA-256 校验、ffmpeg/git 自定义版本合并到内置卡片、`ffprobe(.exe)` 自动登记、参数/平台隔离/删除、内置 FFmpeg/Git 预置 URL 官方清单 vs 自定义 URL vs 本地路径（持久化/重建保留/清除）、上传/URL API 与页面脚本语法（含二进制上传头）。**资产库**：配置/类型/MIME/标签清理，`AssetLibrary` 字节保存与托管文件、外部路径登记与同路径 upsert、用户元数据保留与显式覆盖、列表筛选/搜索/排序/分页/统计、文档预览、缺失标记、托管删除与外部源文件保留/同时删除、越界/符号链接/不支持类型/空文件/超限拒绝、索引损坏备份恢复；子插件页面/API/5 个工具/服务注册、页面脚本语法、启用开关即时下线、上传原始字节流与导入、详情/更新/列表/GET 文件（含 Range/下载/错误）、自动收录服务开关与类型过滤、SVG/ComfyUI/唱歌/Agent 文档写入与编辑的端到端自动收录及 `assetId` 返回。
+测试覆盖：配置 sanitize / 脱敏 / 合并（含主模型读图复选框、视频画面准备与媒体配额新字段），TTS 三种风格与错误提示（含 ZONOS WAV 校验与 422 detail 数组），ASR 三种风格与取消（含 ZONOS 本地适配的 verbose_json、语言归一、SILK 解码上传与 404/503/413/400 错误映射），**设置页测试连接**（`normalizeBaseUrl` 裸 IP/域名、ZONOS `/v1/models` + `/v2/speakers` 与 ASR 固定 SenseVoice、OpenAI 模型与音色接口/内置回退、DeepSeek 内置音色与 401 鉴权失败、部分失败警告、取消与无效地址、API 使用未保存地址/令牌且不回退覆盖已保存配置、页面按钮与下拉框），PDF 文本提取（未压缩/FlateDecode/UTF-16BE/TJ），多模态请求，读图/文本/PDF/真实 ffmpeg 视频抽帧+音轨转写+模型总结，工作区路径越界与文件读写/编辑/列表，Shell 执行/超时/截断，父/子插件设置页、API 与密钥保留/清除，工具动态注册/注销与二次开关检查，父子事件联动，唱歌/SVG/ComfyUI 子插件端到端（本地模拟远程服务）；**鲸鱼歌声引擎**协议解析、挂载声线选择、multipart 提交/轮询/下载与大小/SHA-256/WAV 校验、MP3 回退 WAV、401/失败/超时处理、工作区 path/base64 原曲与路径越界拒绝。**原生多模态**：复选框勾选/取消/旧宿主回退与工具即时重注册、原生图片块与 PDF/文本资料不调远端模型、超长文本与非法图片签名限流、错误不抛异常、原生视频帧；**视频画面准备**：`validateCrop`、`resolveVideoRange`（30/60 秒与续看/单帧）、`jpegSize`、网格差、`selectFrameSamples`（cut/motion/floor/分桶限流/首尾）、`suggestFocus`（局部变化/整体变化/零散/样本不足）、真实 ffmpeg 下的概览多帧、时间段续看、拼图 `rect`、单帧裁剪/画质、自动聚焦与帧预算；**媒体引用**：TTL/过期清理、会话隔离、单文件/总量/每会话/全局配额、并发 `busy`、`clear`/`stop`/`init`、服务与工具读取、伪造 `sessionId` 拒绝、应用新设置后旧引用失效；**保存并应用**：revision 冲突、串行保存不丢字段、`apply:false` 待应用与 `/api/apply` 重试、失败保留配置并撤销全部工具入口后重试成功、旧作用域取消在途调用、事件只在成功应用后广播。Git 子插件覆盖配置/路径/分支名校验、本机探测与 auto 回退、内置后端全流程（init/status/ignore/add/commit/log/show/diff/branch/switch/remote）、与真实本机 git 的双向互操作（`git fsck`、读取内置仓库/被内置读取、packed-refs、index 兼容）、本机 git 后端的 push/clone/pull/fetch（本地裸仓库）以及 12 个工具与父功能开关联动。工具管理覆盖固定清单与平台支持、选择性/全量 ZIP 提取、路径穿越/数量/大小/CRC 校验、gzip 单文件、SHA/HTTP/大小失败、取消清理与重复安装合并、安装记录解析优先级（设置页自定义路径 > 工具管理本地路径 > 自定义下载 > 固定清单 > 系统 PATH）、页面与 API（POST 状态读取）、只读状态工具以及不预置二进制检查（测试用合成归档，不联网下载大文件）。**自定义工具与来源选择**：raw/zip/gzip 上传与 URL 获取、自动识别与 SHA-256 校验、ffmpeg/git 自定义版本合并到内置卡片、`ffprobe(.exe)` 自动登记、参数/平台隔离/删除、内置 FFmpeg/Git 预置 URL 官方清单 vs 自定义 URL vs 本地路径（持久化/重建保留/清除）、上传/URL API 与页面脚本语法（含二进制上传头）。**内核资产库**（主仓测试）：四类 scope 的保存/登记/筛选/更新/删除、临时资产过期清理、插件门面权限与隔离、旧 omni 资产库迁移、资产 HTTP API、`ctx.assets` 隔离进程调用与内核 `asset_*` 工具；omni 子插件工具改为直接向内核 `ctx.assets.registerFile` 登记路径，不再维护本地资产库。
 
 ## 限制与安全说明
 
@@ -536,7 +505,7 @@ npm test        # node --test --test-concurrency=1 tests/*.test.ts
 - 读图：用户可通过「优先用主模型读图」复选框选择——勾选且宿主提供 `ctx.tools.registerMultimodal` 时由主模型直接看原生图片块（不调用远端读模型）；取消勾选或宿主不支持时自动回退到配置的远端视觉模型。插件只能检测宿主是否提供原生多模态接口，无法探测当前主模型本身是否具备视觉能力；若主模型不能看图，请取消勾选并配置兼容 `/v1/chat/completions` 的远端视觉模型。原生模式单图限 PNG/JPEG/WebP ≤ 4 MiB、单次合计 ≤ 16 MiB、文字资料 ≤ 64 KiB。
 - 读视频一律先抽帧成 JPEG 再按读图路径处理（主模型或远端视觉模型）；自动选帧基于低分辨率网格变化，可能遗漏极短画面；`coverage.timelineComplete` 恒为 `false`，自动聚焦热区只表示持续局部变化，不代表语义重要性。
 - 短期媒体引用仅用于同一插件进程内的会话交接，临时文件在插件 `data/media/`，有效期内有权限访问该插件数据目录的人仍可读取这些文件；请限制对 `plugins/omni/data/` 的访问，并及时释放或等待过期/应用新设置清理。
-- 资产库索引与托管文件位于工作区内（`.omni-assets/index.json`、公共 `<libraryDir>/files/` 与各人格 `<libraryDir>/<人格名>-<唯一后缀>/`），有工作区访问权限的人可读取；自动收录的外部引用只保存路径不复制文件，不保留历史版本，删除外部资产默认不会删除源文件。单文件上限受设置约束（默认 64 MiB，页面/上传均校验），大文件上传会完整读入内存后再写入，请避免在内存紧张时上传接近上限的文件。
+- 资产库已托管给内核（`assets/` 与 `/api/assets/*`）；omni 只把产出文件路径登记给内核，登记为引用时不复制源文件，不保留历史版本。资产权限、上限与清理由内核资产库负责。
 - 不包含任何本地 TTS/ASR 推理、生图模型、唱歌模型或本地视觉理解模型；语音/唱歌/ComfyUI 调用远程 HTTP API，视觉理解由远端模型或宿主主模型原生多模态完成。`youning86/whale-song-engine:cuda12` 是独立 Docker 引擎（含运行环境，不含权重/声线），由用户在引擎宿主机挂载模型后通过 HTTP 调用。
 - Git 子插件的本机 `system` 后端依赖宿主机器的 git（非交互环境不会弹出凭据输入，私有远程仓库请预先配置凭据助手/SSH 密钥/令牌）；`builtin` 后端不依赖 git，但只覆盖本地常用操作，不读取 packfile、不执行 hooks、不处理合并/冲突与网络操作。仓库路径全部限制在配置的仓库根目录内；远程 URL 与分支名均做参数校验并拒绝以 `-` 开头，避免被 git CLI 当作选项。
 

@@ -22,7 +22,8 @@ import {
   workspaceRootOf,
   writeWorkspaceFile,
 } from "./write.ts";
-import { fileTypeOf } from "../sub/assets/assets.ts";
+import { resolve as resolvePath } from "node:path";
+import { assetTargetFromSession, fileTypeOf } from "../shared/file-type.ts";
 
 export type Deps = {
   settings(): Settings;
@@ -36,25 +37,22 @@ export type Deps = {
   /** 宿主是否提供 ctx.tools.registerMultimodal（原生多模态工具注册）。 */
   nativeReadAvailable(): boolean;
   mediaSummary(): { items: number; bytes: number };
-  /** 可选：资产库子插件服务（omni-assets）；写入/编辑文档后自动收录，未安装或停用时跳过。 */
-  assetService?: () => any;
+  /** 内核资产库接口 ctx.assets；写入/编辑文档后直接把路径登记给内核。 */
+  assets?: () => any;
 };
 
 async function autoRegisterDocument(deps: Deps, path: string, action: "write" | "edit", session?: ToolSession): Promise<any | null> {
   const type = fileTypeOf(path);
   if (!type || type.kind !== "document") return null;
   try {
-    const service = deps.assetService?.();
-    if (!service || typeof service.autoRegister !== "function") return null;
-    const personaId = typeof session?.personaId === "string" ? session.personaId : "";
-    const entityId = typeof session?.entityId === "string" ? session.entityId : "";
-    const record = await service.autoRegister({
-      path,
+    const assets = deps.assets?.();
+    if (!assets || typeof assets.registerFile !== "function") return null;
+    const record = await assets.registerFile({
+      ...assetTargetFromSession(session),
+      path: resolvePath(deps.workspaceRoot(), path),
       source: "document",
       kind: "document",
       metadata: { lastAction: action, lastEditedBy: "agent" },
-      ...(entityId ? { entityId } : {}),
-      ...(personaId ? { personaId } : {}),
     });
     return record && typeof record.id === "string" ? record : null;
   } catch {

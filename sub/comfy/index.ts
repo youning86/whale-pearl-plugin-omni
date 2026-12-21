@@ -9,6 +9,7 @@ import type { PluginContext, ToolDefinitionLike } from "../../shared/context.ts"
 import { errorMessage, isRecord } from "../../shared/http.ts";
 import { registerSubpage, mergeSecretInput, type SubField } from "../../shared/subpage.ts";
 import { comfyGenerate, comfyStatus, COMFY_DEFAULTS, normalizeComfyConfig, type ComfyConfig } from "./comfy.ts";
+import { assetTargetFromSession } from "../../shared/file-type.ts";
 
 const BASE = "/plugins/omni/comfy/";
 const CONFIG_FILE = "config.json";
@@ -114,7 +115,6 @@ export async function apply(ctx: PluginContext): Promise<void> {
         const signal = session?.signal ?? ctx.signal;
         const input = isRecord(args) ? args : {};
         const result = await comfyGenerate(cfg, input, { signal });
-        const assetService = ctx.get<any>("omni-assets", false);
         const promptText = typeof input.prompt === "string" ? input.prompt.trim() : "";
         const negativeText = typeof input.negativePrompt === "string" ? input.negativePrompt.trim() : cfg.negativePrompt;
         const numberOr = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
@@ -126,16 +126,15 @@ export async function apply(ctx: PluginContext): Promise<void> {
           await mkdir(dirname(resolved.full), { recursive: true });
           await writeFile(resolved.full, Buffer.from(image.bytes));
           let assetId: string | undefined;
-          if (assetService && typeof assetService.autoRegister === "function") {
+          if (ctx.assets && typeof ctx.assets.registerFile === "function") {
             try {
-              const record = await assetService.autoRegister({
-                path: resolved.relativePath,
+              const record = await ctx.assets.registerFile({
+                ...assetTargetFromSession(session),
+                path: resolved.full,
                 source: "comfyui",
                 kind: "image",
                 title: promptText ? promptText.slice(0, 60) : name.replace(/\.[^.]+$/, ""),
                 prompt: promptText,
-                ...(typeof session?.entityId === "string" && session.entityId.trim() ? { entityId: session.entityId.trim() } : {}),
-                ...(typeof session?.personaId === "string" && session.personaId.trim() ? { personaId: session.personaId.trim() } : {}),
                 metadata: {
                   promptId: result.promptId,
                   seed: result.seed,
@@ -152,7 +151,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
                 },
               });
               if (record && typeof record.id === "string") assetId = record.id;
-            } catch { /* 资产库自动收录失败不影响生图结果 */ }
+            } catch { /* 内核资产登记失败不影响生图结果 */ }
           }
           saved.push({ path: resolved.relativePath, filename: image.filename, bytes: image.bytes.length, ...(assetId ? { assetId } : {}) });
         }

@@ -1,6 +1,0 @@
-id: assets
-name: 资产库
-description: 听说读写插件的资产库子插件：接入内核级 ctx.assets 资产库，提供画廊页面、Agent 资产工具与 ComfyUI/SVG/唱歌/文档自动收录开关。
-version: 0.1.0
-apiVersion: "1.0.0"
-depends: [web, tools, omni]

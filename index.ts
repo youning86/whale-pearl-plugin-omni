@@ -176,9 +176,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
     read,
     nativeReadAvailable: () => typeof (ctx.tools as any).registerMultimodal === "function",
     mediaSummary: () => mediaStore.summary(),
-    assetService: () => {
-      try { return ctx.get<any>("omni-assets", false); } catch { return undefined; }
-    },
+    assets: () => ctx.assets,
   };
 
   toolsApi = registerOmniTools(ctx, deps, currentScope);

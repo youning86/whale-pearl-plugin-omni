@@ -7,6 +7,7 @@ import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { PluginContext, ToolDefinitionLike } from "../../shared/context.ts";
 import { errorMessage } from "../../shared/http.ts";
+import { assetTargetFromSession } from "../../shared/file-type.ts";
 import { registerSubpage, type SubField } from "../../shared/subpage.ts";
 import { normalizeSvgConfig, safeSvgFilename, SVG_DEFAULTS, validateSvg, type SvgConfig } from "./svg.ts";
 
@@ -68,16 +69,14 @@ export async function apply(ctx: PluginContext): Promise<void> {
         await mkdir(dirname(resolved.full), { recursive: true });
         await writeFile(resolved.full, svg, "utf8");
         let assetId: string | undefined;
-        const assetService = ctx.get<any>("omni-assets", false);
-        if (assetService && typeof assetService.autoRegister === "function") {
+        if (ctx.assets && typeof ctx.assets.registerFile === "function") {
           try {
-            const record = await assetService.autoRegister({
-              path: resolved.relativePath,
+            const record = await ctx.assets.registerFile({
+              ...assetTargetFromSession(session),
+              path: resolved.full,
               source: "svg",
               kind: "image",
               title: filename.replace(/\.svg$/i, ""),
-              ...(typeof session?.entityId === "string" && session.entityId.trim() ? { entityId: session.entityId.trim() } : {}),
-                ...(typeof session?.personaId === "string" && session.personaId.trim() ? { personaId: session.personaId.trim() } : {}),
               metadata: {
                 filename,
                 ...(info.width ? { width: info.width } : {}),
@@ -86,7 +85,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
               },
             });
             if (record && typeof record.id === "string") assetId = record.id;
-          } catch { /* 资产库自动收录失败不影响画图结果 */ }
+          } catch { /* 内核资产登记失败不影响画图结果 */ }
         }
         return { status: "ok", path: resolved.relativePath, bytes: info.bytes, ...(info.width ? { width: info.width } : {}), ...(info.height ? { height: info.height } : {}), ...(info.viewBox ? { viewBox: info.viewBox } : {}), ...(assetId ? { assetId } : {}) };
       } catch (error) {
