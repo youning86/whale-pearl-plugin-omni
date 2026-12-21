@@ -596,8 +596,17 @@ export function registerOmniTools(
         });
       },
     });
+    const nativeRead = !!deps.nativeReadAvailable() && nativeModeActive(settings);
+    const featureReady = (feature: "listen" | "speak" | "read" | "write") => {
+      if (!featureEnabled(settings, feature)) return false;
+      if (feature === "listen") return Boolean(settings.asrBaseUrl.trim());
+      if (feature === "speak") return Boolean(settings.ttsBaseUrl.trim());
+      if (feature === "read") return nativeRead || Boolean(settings.readBaseUrl.trim() && settings.readModel.trim());
+      return true;
+    };
     for (const feature of ["listen", "speak", "read", "write"] as const) {
-      if (!featureEnabled(settings, feature)) continue;
+      // 只有功能启用且检测到有效的渠道配置（地址/模型或宿主原生多模态能力）时才注册对应工具。
+      if (!featureReady(feature)) continue;
       for (const tool of listToolsForFeature(feature)) wanted.set(tool.name, tool);
     }
     // 移除不再需要的工具

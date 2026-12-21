@@ -297,6 +297,14 @@ export async function apply(ctx: PluginContext): Promise<void> {
       }
     });
 
+  // 只有功能开关开启且检测到有效配置（地址/模型或宿主原生多模态能力）时才视为就绪；工具注册与服务查询共用。
+  const featureReadyFlags = (s: Settings) => ({
+    listen: s.listenEnabled && Boolean(s.asrBaseUrl.trim()),
+    speak: s.speakEnabled && Boolean(s.ttsBaseUrl.trim()),
+    read: s.readEnabled && ((s.readUseMainModel && deps.nativeReadAvailable()) || Boolean(s.readBaseUrl.trim() && s.readModel.trim())),
+    write: s.writeEnabled,
+  });
+
   const snapshot = async () => ({
     config: redacted(savedSettings),
     workspaceRoot: currentWorkspace(savedSettings),
