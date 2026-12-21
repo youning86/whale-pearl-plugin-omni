@@ -9,7 +9,7 @@ WhaleLife 的「听说读写」全能插件：把**听（远程 ASR）**、**说
 | 读 `read` | 图片 / 视频 / PDF / 文本；支持**原生多模态**（主模型直接接收图片块）或远程多模态模型；视频智能选帧、全景 + 局部变化细节、拼图、裁剪、时间续看 + 可选 ASR 音轨转写，PDF 提取文本 | — |
 | 写 `write` | 工作区文件读写 / 精确编辑 / 列目录 + Shell 执行（可配置工作区根目录，越界拒绝） | **SVG 绘画** `svg`、**ComfyUI** `comfy`、**Git 仓库** `git` |
 | 基础设施 | **不预置任何外部工具二进制**；按固定清单下载、校验、管理 FFmpeg / Git 到插件 `data/tools`，供「读/听」视频处理与 Git 子插件优先使用 | **工具管理** `toolbox` |
-| 资产库（管理） | 统一管理 **图片**（ComfyUI 生成图、SVG 画作、Agent 自己保存的图片）、**音频**（唱歌输出）与**文档**（Agent 写入/编辑的文档）；画廊页面支持筛选/搜索/收藏/预览/下载/上传/导入/删除，自动收录可逐项开关 | **资产库** `assets` |
+| 资产库（管理） | 内核级资产库 `ctx.assets` 的 omni 适配：画廊 `/plugins/omni/assets/`（筛选/搜索/收藏/预览/下载/上传/导入/删除）、Agent 资产工具与自动收录开关 | **资产库** `assets` |
 
 - 插件 ID：`omni`，显示名：**听说读写**，依赖 `web`、`tools`；`sub: [sing, svg, comfy, git, toolbox, assets]`。
 - 子插件 ID：`sing`、`svg`、`comfy`、`git`、`toolbox`、`assets`（完整 ID `omni/sing`、`omni/svg`、`omni/comfy`、`omni/git`、`omni/toolbox`、`omni/assets`），父插件 `console.groupChildren: true` 收纳到父级工作区。
@@ -403,55 +403,39 @@ docker run -d --name whale-song-engine --restart unless-stopped \
 
 ### 资产库（`assets`）
 
-管理与展示 Agent 产出/编辑的内容资产，页面位于 `/plugins/omni/assets/`（控制台显示为「资产库」），提供画廊与详情编辑，并向模型注册 5 个资产工具。资产库自身不受父插件四大功能开关影响（由子插件 `enabled` 开关单独控制；停用后工具下线，但已有资产仍可在页面查看/管理）。
+资产库已改为**内核级服务**：资产索引与托管文件由内核 `assets/` 统一管理（`ctx.assets`），公共资产、角色资产、插件资产、临时资产都属于内核资产库。`omni/assets` 子插件现在只保留三件事：
 
-- **支持的资产类型**（按扩展名/ MIME 自动识别）：
-  - 图片：`png / jpg / jpeg / webp / gif / bmp / avif / svg`
-  - 音频：`wav / mp3 / ogg / opus / flac / m4a / aac`
-  - 文档：`md / markdown / txt / rst / html / htm / json / csv / tsv / pdf / docx / doc`
-- **存储位置**（都在当前工作区内）：
-  - 索引：`<工作区>/.omni-assets/index.json`（schema 1，原子写入；损坏时自动重命名备份为 `index.corrupt-<时间戳>.json` 并从空库恢复，不静默覆盖旧文件）。
-  - 公共托管文件：无 `personaId` 的保存（用户从页面上传、页面导入的托管保存及无会话公共服务调用）写入 `<libraryDir>/files/<资产id>.<扩展名>`（`libraryDir` 默认 `assets`）。
-  - **人格专属文件夹**：Agent 在某个特定人格的会话中保存资产时（工具上下文带 `personaId`，人格名通过宿主 `ctx.personas.list()` 解析；旧宿主查不到名字时回退 `personaId`），该人格**首次保存会在 `<libraryDir>/` 下自动创建 `人格名-唯一后缀/` 文件夹**（唯一后缀取 `sha256(personaId)` 前 8 位，同一人格稳定复用同一文件夹，同名但不同 ID 的人格互不冲突），之后该人格保存/自动收录的资产都复制到该文件夹并记录 `metadata.personaId`、`metadata.personaName`（由路径登记时另记 `metadata.sourcePath`）；清理由人格名中的路径分隔符/控制字符与非法字符完成，原工作区源文件保留不动。
-  - 外部引用：没有 `personaId` 的 ComfyUI、SVG、唱歌、文档写入等自动收录只记录工作区已有文件的相对路径（不复制）；外部文件被移动/删除后画廊对应资产会标记「文件缺失」，可手动删除记录。带 `personaId` 的自动收录同样复制进该人格文件夹并托管。
-- **自动收录**（均可在设置页逐项开关，默认开启，失败只记日志不影响主流程；触发工具返回结果会附带 `assetId`）：
-  - ComfyUI：`omni_comfy_generate` 保存的每张图 → 来源 `comfyui`，标题取提示词（无提示词用文件名），`prompt` 与 `metadata` 记录 `promptId / seed / checkpoint / filename / subfolder / negativePrompt / width / height / steps / cfg / sampler / scheduler`。
-  - SVG 绘画：`omni_svg_draw` 保存的 `.svg` → 来源 `svg`，标题取文件名（去扩展名），`metadata` 记录 `width / height / viewBox / filename`。
-  - 唱歌：`omni_sing` 保存的音频 → 来源 `sing`，标题 `演唱 · <歌词前 40 字>`，`prompt` 记录完整歌词，`metadata` 记录 `engine / style / voice / mime / bytes / seconds`。
-  - 文档：父插件 `omni_file_write` / `omni_file_edit` 写入或编辑的文档类文件 → 来源 `document`，`metadata.lastAction` 为 `write`/`edit`；同一路径复用同一资产记录（不重复创建），保留用户改过的标题/标签/备注，仅更新文件大小、SHA-256、时间与最后编辑动作。
-  - 同一路径再次自动收录时按路径 upsert：更新文件大小/SHA-256/MIME/时间与生成参数，合并自动标签，**不覆盖**用户已编辑的标题、备注与收藏；未提供用户标题时保留原值。
-  - **人格归属**：ComfyUI / SVG / 唱歌 / 文档写入工具会把宿主工具会话的 `personaId` 传给资产库服务；在人格会话中首次自动收录会创建该人格的 `人格名-唯一后缀/` 文件夹，并把生成文件复制进该文件夹托管（记录 `metadata.sourcePath` 并复用同源路径记录）；无会话/旧宿主未带 `personaId` 时保持原来的外部路径引用。
-- **页面功能**（`/plugins/omni/assets/`）：
-  - 顶部启用复选框即时生效（无需再点保存）；设置卡片可配置目录、单文件上限（1–1024 MiB）与四项自动收录开关，点「保存设置」保存。
-  - 画廊支持按类型（图片/音频/文档）、来源、仅收藏筛选与关键词搜索（标题/标签/备注/提示词/路径），按创建时间倒序分页（每次 60 项，可「加载更多」），顶部显示数量/分类/占用统计。
-  - 上传：选择本地文件（可多选）按原始字节流上传（`POST api/upload` + `X-Asset-Meta` base64url JSON 头，单文件不能超过当前上限），自动收录为来源 `upload` 的托管资产。
-  - 导入工作区已有文件：填写工作区相对路径，登记为来源 `import` 的外部引用资产。
-  - 详情面板：图片大图预览（缩略图通过 GET 文件路由加载）、音频播放器（支持 Range 拖动）、文本类文档前 8000 字符纯文本预览；可编辑标题、标签（逗号分隔）、提示词/歌词、备注、收藏，可下载/打开或删除（托管文件一并删除；外部引用默认保留源文件，可勾选「同时删除工作区源文件」）。
+- 在 `/plugins/omni/assets/` 提供内核资产画廊入口（页面数据、上传/导入/预览/下载/删除都调用内核 `/api/assets/*`）；
+- 注册 5 个 Agent 资产工具（通过 `ctx.assets` 读写）；
+- 根据自动收录开关，把 ComfyUI / SVG / 唱歌 / 文档工具产生的文件登记进内核资产库。
+
+资产库子插件自身不受父插件四大功能开关影响（由子插件 `enabled` 开关单独控制；停用后工具下线，但内核资产仍可在画廊与实体档案中查看/管理）。
+
+- **归属规则**：
+  - 角色实体主会话/派生会话中的工具调用会自动写入该实体的**角色资产**（`scope: "entity"` + `entityId`）；
+  - 其它会话/工具调用默认写入插件自己的 **omni 插件资产**（`scope: "plugin"`，顶层插件 ID `omni`）；
+  - 画廊页面上传、导入工作区文件写入**公共资产**（`scope: "public"`），由内核控制台 API 管理；
+  - 调用 `ctx.assets` 创建 `scope: "temporary"` 可得到自动过期的临时资产（默认 24 小时）。
+- **支持类型**：图片 `png/jpg/jpeg/webp/gif/bmp/avif/svg`；音频 `wav/mp3/ogg/opus/flac/m4a/aac`；文档 `md/markdown/txt/rst/html/json/csv/tsv/pdf/docx/doc`。
+- **自动收录**（设置页逐项开关，默认开启，失败只记日志不影响主流程；结果附带 `assetId`）：
+  - ComfyUI 图片 → `source: "comfyui"`，元数据记录 `promptId/seed/checkpoint/width/height/...`；
+  - SVG 图片 → `source: "svg"`；
+  - 唱歌音频 → `source: "sing"`；
+  - 文档写入/编辑 → `source: "document"`，同一路径登记复用同一资产记录（更新大小/哈希/时间，不覆盖用户编辑的标题/备注/收藏）。
+  - 文件路径通过 `ctx.assets.registerFile` 登记为引用（不复制源文件）；`saveBytes/saveText` 由内核写入托管目录。
 - **Agent 工具**（危险级别：列表/详情 `safe`，保存/修改/删除 `ask`）：
-
-| 工具 | 参数 | 说明 |
-| --- | --- | --- |
-| `omni_asset_save` | `path` / `base64` / `content` 三选一；可选 `filename`、`mime`、`kind`（image/audio/document）、`source`（默认 `agent`）、`title`、`tags`（数组）、`note`、`prompt`、`favorite`、`metadata` | `path`：登记工作区已有文件（无 `personaId` 的公共服务调用为引用不复制；在人格会话中会把文件复制进该人格专属文件夹并托管，显式传入元数据会覆盖已有记录元数据）；`base64`：保存字节（支持 `data:...;base64,` 前缀，适合 Agent 保存图片/音频）；`content`：把文本保存为文档（filename 留空默认 `未命名.md`）。人格会话按当前人格归档到 `人格名-唯一后缀/`，无 personaId 归公共 `files/`。返回完整资产记录（含 `id`、`path`、`kind`、`source`、`title` 等） |
-| `omni_asset_list` | 可选 `kind`、`source`、`tag`、`q`、`favorite`、`sort`（newest/oldest/updated/title/size）、`limit`（1–500，默认 120）、`offset` | 列出/搜索资产，返回 `total`、`count`、`stats` 与 `assets`（含 `missing` 标记） |
-| `omni_asset_get` | `id` | 按 id 获取元数据；可把返回的 `path` 交给 `omni_read` / `omni_file_read` 查看内容 |
-| `omni_asset_update` | `id` + 可选 `title`、`tags`、`note`、`prompt`、`favorite`、`metadata` | 修改元数据（`tags` 整体替换；`metadata` 合并），不改变文件与路径 |
-| `omni_asset_delete` | `id` + 可选 `deleteFile`（默认 `false`） | 删除记录：托管文件总是一并删除；外部引用默认保留工作区源文件，`deleteFile=true` 才同时删除源文件 |
-
-- **页面 API**（均挂在 `/plugins/omni/assets/` 下，通过宿主 `ctx.web.api` 注册为 POST）：
-  - `api/status`（`{}`）：当前配置与统计；
-  - `api/config`（`{enabled?, libraryDir?, maxFileMiB?, autoComfy?, autoSvg?, autoSing?, autoDocuments?}`）：保存配置并即时同步工具注册；
-  - `api/list`（`{kind?, source?, tag?, q?, favorite?, sort?, limit?, offset?}`）：列表与统计；
-  - `api/detail`（`{id, previewChars?}`）：详情与文档文本预览（`previewKind: "text" | "none"`）；
-  - `api/update`（`{id, title?, tags?, note?, prompt?, favorite?, metadata?}`）；
-  - `api/delete`（`{id, deleteFile?}`）；
-  - `api/import`（`{path, title?, tags?, note?, source?}`）：登记工作区已有文件；
-  - `api/upload`（POST 原始文件字节 + `X-Asset-Meta: base64url(JSON)` 请求头，JSON 支持 `{filename, mime?, title?, tags?, note?, source?}`）：上传并保存为托管资产。
-  - 文件读取路由 `GET /plugins/omni/assets/file?id=<资产id>[&download=1]`（同一插件前缀下的 GET 页面路由，不显示在控制台页面列表）：返回文件字节，支持 `Range`（音频拖动/断点），带 `Content-Disposition`（`download=1` 为附件）、`X-Content-Type-Options: nosniff` 与 `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`；页面 CSP 允许同源 `img-src`/`media-src`。
+  - `omni_asset_save`：`path` / `base64` / `content` 三选一，支持标题、标签、备注、提示词、收藏、metadata；按会话实体写入角色资产或 omni 插件资产。
+  - `omni_asset_list`：可选 `scope`（`entity/plugin/public/temporary`）、`entityId`、`kind`、`source`、`tag`、`q`、`favorite`、`sort`、`limit`、`offset`；角色会话默认查询当前实体角色资产，其它默认 omni 插件资产。
+  - `omni_asset_get`：按 id 读取元数据（含 `scope`、`ownerId`、`missing` 等）。
+  - `omni_asset_update`：修改标题、标签、备注、提示词、收藏、metadata（公共资产需由内核控制台修改）。
+  - `omni_asset_delete`：删除资产；内核托管文件一并删除，登记引用默认保留源文件（`deleteFile=true` 才删除源文件）；公共资产由内核控制台删除。
+- **页面与接口**：
+  - 页面 `/plugins/omni/assets/`（控制台「资产库」）展示内核资产库全部资产，可按归属/类型/来源/收藏筛选与关键词搜索，支持上传、导入、预览、下载、编辑元数据和删除。
+  - omni 子插件只保留 `POST /plugins/omni/assets/api/status` 与 `POST /plugins/omni/assets/api/config`（配置 `enabled` 与四个自动收录开关），以及 `ctx.provide("omni-assets")` 给其它 omni 子插件调用 `autoRegister` 等。
+  - 资产列表、详情、更新、删除、导入、上传、文件读取由内核 `/api/assets/{status,list,detail,update,delete,import,upload,file}` 提供。
 - **安全与限制**：
-  - 路径解析限制在工作区内，拒绝 `..`、绝对路径越界、空字节以及符号链接文件；不支持的扩展名、空文件、kind 与扩展名不匹配、超过单文件上限都会返回明确错误。
-  - `AssetLibrary` 所有写操作按工作区根目录串行排队，索引原子替换；托管文件写入前逐级检查目录不能是符号链接。
-  - 索引位于工作区，工作区根目录切换后相当于使用新工作区的独立资产库；外部引用的资产依赖原文件仍在工作区内，不保存历史版本（文档每次编辑覆盖同一记录并更新大小/哈希/时间）。
-  - 文档预览仅支持文本类格式（md/markdown/txt/rst/html/json/csv/tsv）前 8000 字符，PDF/docx 等只展示元数据与下载；页面不会执行文档或 SVG 内的脚本（文本预览用 `textContent`，文件响应带 sandbox CSP）。
+  - 内核资产库索引原子写入，写操作串行；托管文件位于实例根目录 `assets/`，插件门面只能管理自己的插件/临时资产与角色资产，公共资产只读。
+  - 登记的引用文件依赖原文件仍在原路径，不保存历史版本；单文件默认上限 64 MiB；文档文本预览前 8000 字符，不执行文档或 SVG 内脚本。
   - `omni_speak` 的 TTS 音频与 Shell 命令生成的文件不会自动收录；可调用 `omni_asset_save`（`path`）或页面「导入工作区文件」登记。
 
 ### 工具管理（`toolbox`）

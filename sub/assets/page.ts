@@ -6,7 +6,6 @@
 import type { PluginContext } from "../../shared/context.ts";
 import { errorMessage, escapeHtml, isRecord, jsonReply, readBody } from "../../shared/http.ts";
 import type { AssetConfig } from "./assets.ts";
-import type { AssetLibrary } from "./assets.ts";
 
 export const BASE = "/plugins/omni/assets/";
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; base-uri 'none'; form-action 'self'";
@@ -80,14 +79,10 @@ export function renderAssetsPage(config: AssetConfig, status: string): string {
 <title>资产库（omni/assets）</title><style>${STYLE}</style></head><body><main>
 <h1>资产库（omni/assets）</h1>
 <div class="title-enable" role="group" aria-label="启用资产库"><label class="enable-line"><input id="enabled" type="checkbox"${config.enabled ? " checked" : ""}> <span>启用资产库子插件</span></label><span id="enableMsg" class="enable-msg" role="status" aria-live="polite"></span></div>
-<p class="muted">统一管理 ComfyUI 生成图、SVG 画作、Agent 自己保存的图片、唱歌音频，以及 Agent 写入/编辑的文档；支持上传、导入工作区文件、标签筛选、收藏、预览、下载与删除。</p>
+<p class="muted">内核级资产库统一管理公共资产、角色资产、插件资产与临时资产；本页由内核 /api/assets 提供画廊（上传、导入工作区文件、筛选、收藏、预览、下载与删除），omni 子插件负责自动收录开关与 Agent 资产工具。</p>
 <p class="hint" id="statusLine">${escapeHtml(status)}</p>
 <form id="settingsForm" class="card" onsubmit="return false">
-<h2>资产库设置</h2>
-<div class="grid">
-<div><label class="field" for="libraryDir">工作区内的资产库目录</label><input id="libraryDir" type="text" value="${escapeHtml(config.libraryDir)}"><p class="hint">公共资产（页面上传、导入引用及无 personaId 的公共服务调用）放在此目录的 files/ 下；Agent 在某个特定人格会话中保存时，首次会在该目录下自动创建「人格名-唯一后缀」文件夹，并把该人格的资产都保存到该文件夹中；索引位于工作区 .omni-assets/。相对工作区根目录，不能包含 .. 或盘符。</p></div>
-<div><label class="field" for="maxFileMiB">单文件上限（MiB）</label><input id="maxFileMiB" type="number" min="1" max="1024" value="${config.maxFileMiB}"></div>
-</div>
+<h2>omni 资产收录设置</h2>
 <div class="grid" style="margin-top:6px">
 <label class="check"><input id="autoComfy" type="checkbox"${config.autoComfy ? " checked" : ""}> 自动收录 ComfyUI 生成的图片</label>
 <label class="check"><input id="autoSvg" type="checkbox"${config.autoSvg ? " checked" : ""}> 自动收录 SVG 绘画保存的图片</label>
@@ -99,6 +94,7 @@ export function renderAssetsPage(config: AssetConfig, status: string): string {
 
 <section class="card">
 <div class="toolbar">
+<select id="scopeFilter" aria-label="按归属筛选"><option value="">全部归属</option><option value="public">公共资产</option><option value="entity">角色资产</option><option value="plugin">插件资产</option><option value="temporary">临时资产</option></select>
 <select id="kindFilter" aria-label="按类型筛选"><option value="">全部类型</option><option value="image">图片</option><option value="audio">音频</option><option value="document">文档</option></select>
 <select id="sourceFilter" aria-label="按来源筛选"><option value="">全部来源</option></select>
 <input id="searchInput" type="text" placeholder="搜索标题 / 标签 / 提示词 / 路径" aria-label="搜索资产">
@@ -147,24 +143,29 @@ export function renderAssetsPage(config: AssetConfig, status: string): string {
 </div>
 </main><script>
 const BASE=${scriptJson(BASE)};
+const ASSET_BASE='/api/assets/';
 const CONFIG=${scriptJson(config)};
 const KIND_LABELS={image:'图片',audio:'音频',document:'文档'};
 const SOURCE_LABELS={comfyui:'ComfyUI',svg:'SVG 绘画',sing:'唱歌',speak:'配音',document:'文档',agent:'Agent',upload:'上传',import:'导入工作区'};
+const SCOPE_LABELS={public:'公共',entity:'角色',plugin:'插件',temporary:'临时'};
 const $=(id)=>document.getElementById(id);
 function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function fmtBytes(n){n=Number(n)||0;if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KiB';if(n<1073741824)return (n/1048576).toFixed(1)+' MiB';return (n/1073741824).toFixed(2)+' GiB';}
 function shortDate(v){if(!v)return '';try{return new Date(v).toLocaleString();}catch(e){return String(v);}}
 function sourceLabel(s){return SOURCE_LABELS[s]||s||'';}
-function post(path,body){
-  return fetch(BASE+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(async r=>{
+function scopeLabel(s){return SCOPE_LABELS[s]||s||'';}
+function postPath(base,path,body){
+  return fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}).then(async r=>{
     const d=await r.json().catch(()=>null);
     if(!r.ok||!d||d.ok===false)throw new Error((d&&d.error)||('HTTP '+r.status));
     return d;
   });
 }
+function post(path,body){return postPath(BASE,path,body);}
+function assetPost(path,body){return postPath(ASSET_BASE,path,body);}
 function setHint(id,text,kind){const el=$(id);if(!el)return;el.className='hint'+(kind?' '+kind:'');el.textContent=text||'';}
 const PAGE_SIZE=60;
-let view={assets:[],total:0,stats:null,filters:{kind:'',source:'',q:'',favorite:false}};
+let view={assets:[],total:0,stats:null,filters:{scope:'',kind:'',source:'',q:'',favorite:false}};
 let detail=null;
 let loading=false;
 
@@ -188,7 +189,7 @@ function renderStats(stats){
 }
 function thumbContent(a){
   if(a.kind==='image'){
-    return '<img loading="lazy" alt="'+esc(a.title)+'" src="'+BASE+'file?id='+encodeURIComponent(a.id)+'&v='+encodeURIComponent(a.updatedAt||'')+'">';
+    return '<img loading="lazy" alt="'+esc(a.title)+'" src="'+ASSET_BASE+'file?id='+encodeURIComponent(a.id)+'&v='+encodeURIComponent(a.updatedAt||'')+'">';
   }
   const icon=a.kind==='audio'?'♪':'¶';
   return '<div class="big-icon">'+icon+'</div><span class="ext-badge">'+esc((a.ext||a.kind).toUpperCase())+'</span>';
@@ -199,7 +200,7 @@ function cardHtml(a){
     '<div class="thumb">'+thumbContent(a)+'</div>'+
     '<div class="asset-body">'+
     '<div class="asset-title">'+esc(a.title)+'</div>'+
-    '<div class="asset-meta"><span class="tag kind">'+esc(KIND_LABELS[a.kind]||a.kind)+'</span><span class="tag">'+esc(sourceLabel(a.source))+'</span>'+(a.favorite?'<span class="tag fav">★ 收藏</span>':'')+(a.missing?'<span class="tag bad">文件缺失</span>':'')+'</div>'+
+    '<div class="asset-meta"><span class="tag kind">'+esc(KIND_LABELS[a.kind]||a.kind)+'</span><span class="tag">'+esc(scopeLabel(a.scope))+'</span><span class="tag">'+esc(sourceLabel(a.source))+'</span>'+(a.favorite?'<span class="tag fav">★ 收藏</span>':'')+(a.missing?'<span class="tag bad">文件缺失</span>':'')+'</div>'+
     '<div class="asset-sub">'+fmtBytes(a.size)+' · '+esc(shortDate(a.updatedAt))+'</div>'+
     (tags?'<div class="asset-tags">'+tags+'</div>':'')+
     '</div></article>';
@@ -218,7 +219,7 @@ async function refreshList(reset){
   try{
     const offset=reset?0:view.assets.length;
     const f=view.filters;
-    const res=await post('api/list',{kind:f.kind,source:f.source,q:f.q,favorite:f.favorite,sort:'newest',limit:PAGE_SIZE,offset});
+    const res=await assetPost('list',{scope:f.scope||undefined,kind:f.kind,source:f.source,q:f.q,favorite:f.favorite,sort:'newest',limit:PAGE_SIZE,offset});
     view.assets=reset?res.assets:view.assets.concat(res.assets);
     view.total=res.total;view.stats=res.stats;
     sourceOptions(res.stats&&res.stats.sources);
@@ -233,14 +234,16 @@ async function refreshList(reset){
 function metaHtml(a){
   const lines=[
     ['类型',KIND_LABELS[a.kind]||a.kind],
+    ['归属',scopeLabel(a.scope)+' ('+a.scope+')'+(a.ownerId?' · '+a.ownerId:'')],
     ['来源',sourceLabel(a.source)+' ('+a.source+')'],
-    ['工作区路径',a.path],
+    ['文件路径',a.path],
     ['大小',fmtBytes(a.size)+'（'+a.size+' 字节）'],
     ['MIME',a.mime],
     ['SHA-256',a.sha256||'-'],
     ['创建时间',shortDate(a.createdAt)],
     ['更新时间',shortDate(a.updatedAt)],
-    ['托管文件',a.managed?'是（资产库目录内）':'否（引用工作区已有文件）'],
+    ['托管文件',a.managed?'是（内核资产目录内）':'否（登记引用已有文件）'],
+    ...(a.expiresAt?[['过期时间',shortDate(a.expiresAt)]]:[]),
   ];
   let html=lines.map(p=>'<div><b>'+esc(p[0])+'：</b>'+esc(p[1])+'</div>').join('');
   if(a.prompt)html+='<div style="margin-top:6px"><b>提示词 / 歌词：</b>'+esc(a.prompt)+'</div>';
@@ -250,7 +253,7 @@ function metaHtml(a){
 async function openDetail(id){
   $('detailMsg').textContent='';
   try{
-    const res=await post('api/detail',{id,previewChars:8000});
+    const res=await assetPost('detail',{id,previewChars:8000});
     const a=res.asset;detail=a;
     $('overlay').hidden=false;
     $('dTitle').value=a.title||'';
@@ -259,12 +262,12 @@ async function openDetail(id){
     $('dNote').value=a.note||'';
     $('dFavorite').checked=!!a.favorite;
     $('dMeta').innerHTML=metaHtml(a);
-    $('downloadLink').href=BASE+'file?id='+encodeURIComponent(a.id)+'&download=1';
+    $('downloadLink').href=ASSET_BASE+'file?id='+encodeURIComponent(a.id)+'&download=1';
     $('deleteSource').checked=false;
     $('deleteSourceRow').hidden=!!a.managed;
     $('deleteSourceRow').title=a.managed?'托管文件会随资产一起删除':'勾选后同时删除工作区里的源文件';
     const prev=$('detailPreview');prev.replaceChildren();
-    const fileUrl=BASE+'file?id='+encodeURIComponent(a.id)+'&v='+encodeURIComponent(a.updatedAt||'');
+    const fileUrl=ASSET_BASE+'file?id='+encodeURIComponent(a.id)+'&v='+encodeURIComponent(a.updatedAt||'');
     if(a.missing){
       const p=document.createElement('p');p.className='hint bad';p.style.margin='0';p.textContent='文件缺失：'+a.path;prev.appendChild(p);
     }else if(a.kind==='image'){
@@ -286,7 +289,7 @@ async function saveDetail(){
   if(!detail)return;
   const msg=$('detailMsg');msg.className='hint';msg.textContent='正在保存…';$('saveDetail').disabled=true;
   try{
-    const updated=await post('api/update',{id:detail.id,title:$('dTitle').value,tags:$('dTags').value,note:$('dNote').value,prompt:$('dPrompt').value,favorite:$('dFavorite').checked});
+    const updated=await assetPost('update',{id:detail.id,title:$('dTitle').value,tags:$('dTags').value,note:$('dNote').value,prompt:$('dPrompt').value,favorite:$('dFavorite').checked});
     detail=updated.asset||Object.assign({},detail,{title:$('dTitle').value,tags:$('dTags').value.split(/[,，;；]/).map(s=>s.trim()).filter(Boolean),note:$('dNote').value,prompt:$('dPrompt').value,favorite:$('dFavorite').checked});
     $('dMeta').innerHTML=metaHtml(detail);
     msg.className='hint ok';msg.textContent='已保存修改。';
@@ -302,7 +305,7 @@ async function deleteDetail(){
   if(!confirm(tip))return;
   const msg=$('detailMsg');msg.className='hint';msg.textContent='正在删除…';$('deleteDetail').disabled=true;
   try{
-    await post('api/delete',{id:detail.id,deleteFile:deleteSource});
+    await assetPost('delete',{id:detail.id,deleteFile:deleteSource});
     closeDetail();
     await refreshList(true);
   }catch(e){msg.className='hint bad';msg.textContent='删除失败：'+(e&&e.message||'未知错误');}
@@ -323,7 +326,7 @@ async function uploadFiles(){
     for(let i=0;i<files.length;i++){
       const file=files[i];
       setHint('uploadMsg','正在上传 '+(i+1)+'/'+files.length+'：'+file.name+'（'+fmtBytes(file.size)+'）…');
-      const r=await fetch(BASE+'api/upload',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Asset-Meta':encodeMeta({filename:file.name})},body:file});
+      const r=await fetch(ASSET_BASE+'upload',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Asset-Meta':encodeMeta({filename:file.name})},body:file});
       const d=await r.json().catch(()=>null);
       if(!r.ok||!d||d.ok===false)throw new Error((file.name+'：')+((d&&d.error)||('HTTP '+r.status)));
       ok+=1;
@@ -339,7 +342,7 @@ async function importWorkspace(){
   if(!path){setHint('importMsg','请填写工作区内的文件路径。','bad');return;}
   $('importBtn').disabled=true;setHint('importMsg','正在导入…');
   try{
-    const d=await post('api/import',{path,source:'import'});
+    const d=await assetPost('import',{path,source:'import'});
     setHint('importMsg','已导入：'+(d.asset&&d.asset.title||path),'ok');
     $('importPath').value='';
     await refreshList(true);
@@ -363,8 +366,6 @@ $('saveBtn').addEventListener('click',async()=>{
   const msg=$('settingsMsg');msg.className='hint';msg.textContent='正在保存…';$('saveBtn').disabled=true;
   try{
     const body={
-      libraryDir:$('libraryDir').value,
-      maxFileMiB:$('maxFileMiB').value===''?'':Number($('maxFileMiB').value),
       autoComfy:$('autoComfy').checked,
       autoSvg:$('autoSvg').checked,
       autoSing:$('autoSing').checked,
@@ -372,8 +373,6 @@ $('saveBtn').addEventListener('click',async()=>{
     };
     const res=await post('api/config',body);
     if(res.config){
-      $('libraryDir').value=res.config.libraryDir;
-      $('maxFileMiB').value=res.config.maxFileMiB;
       $('autoComfy').checked=res.config.autoComfy;
       $('autoSvg').checked=res.config.autoSvg;
       $('autoSing').checked=res.config.autoSing;
@@ -383,6 +382,7 @@ $('saveBtn').addEventListener('click',async()=>{
   }catch(e){msg.className='hint bad';msg.textContent='保存失败：'+(e&&e.message||'保存失败');}
   finally{$('saveBtn').disabled=false;}
 });
+$('scopeFilter').addEventListener('change',()=>{view.filters.scope=$('scopeFilter').value;refreshList(true);});
 $('kindFilter').addEventListener('change',()=>{view.filters.kind=$('kindFilter').value;refreshList(true);});
 $('sourceFilter').addEventListener('change',()=>{view.filters.source=$('sourceFilter').value;refreshList(true);});
 $('favoriteFilter').addEventListener('change',()=>{view.filters.favorite=$('favoriteFilter').checked;refreshList(true);});
@@ -402,21 +402,7 @@ refreshList(true);
 </script></body></html>`;
 }
 
-function metaFromHeader(raw: unknown): Record<string, unknown> {
-  if (typeof raw !== "string" || !raw.trim() || raw.length > 16384) throw new Error("缺少或无效的 X-Asset-Meta 元数据。");
-  try {
-    let encoded = raw.trim().replace(/-/g, "+").replace(/_/g, "/");
-    while (encoded.length % 4) encoded += "=";
-    const parsed = JSON.parse(Buffer.from(encoded, "base64").toString("utf8"));
-    if (!isRecord(parsed)) throw new Error("not object");
-    return parsed;
-  } catch {
-    throw new Error("X-Asset-Meta 元数据格式无效。");
-  }
-}
-
 export type AssetsPageOptions = {
-  library: AssetLibrary;
   config: () => AssetConfig;
   saveConfig: (patch: Record<string, unknown>) => Promise<AssetConfig>;
   status: () => string;
@@ -441,58 +427,10 @@ export function registerAssetsPage(ctx: PluginContext, options: AssetsPageOption
     { title: "资产库", settings: true, navigation: true },
   );
 
-  // 文件读取：GET（无入口，不在控制台页面列表中显示），支持查询串与音频 Range。
-  ctx.web.page(BASE + "file", async (req: any, res: any) => {
-    try {
-      const url = new URL(String(req.url ?? "/"), "http://local");
-      const id = url.searchParams.get("id") ?? "";
-      const download = url.searchParams.get("download") === "1";
-      const { record, bytes } = await options.library.readFile(id);
-      const mime = record.mime || "application/octet-stream";
-      const filename = (record.title || record.id).replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").slice(0, 100) + "." + (record.ext || "bin");
-      const headers: Record<string, string | number> = {
-        "Content-Type": mime,
-        "Content-Disposition": (download ? "attachment" : "inline") + "; filename*=UTF-8''" + encodeURIComponent(filename),
-        "Cache-Control": "private, max-age=60",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
-        "Accept-Ranges": "bytes",
-      };
-      const rangeRaw = typeof req.headers?.range === "string" ? req.headers.range : "";
-      if (rangeRaw) {
-        const match = /^bytes=(\d*)-(\d*)$/.exec(rangeRaw.trim());
-        if (match) {
-          let start = match[1] ? Number(match[1]) : NaN;
-          let end = match[2] ? Number(match[2]) : NaN;
-          if (!Number.isFinite(start) && Number.isFinite(end)) {
-            start = Math.max(0, bytes.length - end);
-            end = bytes.length - 1;
-          } else if (Number.isFinite(start)) {
-            end = Number.isFinite(end) ? Math.min(end, bytes.length - 1) : bytes.length - 1;
-          }
-          if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start && start < bytes.length) {
-            const chunk = bytes.subarray(start, end + 1);
-            res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${end}/${bytes.length}`, "Content-Length": chunk.length });
-            res.end(req.method === "HEAD" ? undefined : chunk);
-            return;
-          }
-          res.writeHead(416, { "Content-Range": `bytes */${bytes.length}` });
-          res.end();
-          return;
-        }
-      }
-      res.writeHead(200, { ...headers, "Content-Length": bytes.length });
-      res.end(req.method === "HEAD" ? undefined : bytes);
-    } catch (error) {
-      const message = errorMessage(error);
-      res.writeHead(/不存在/.test(message) ? 404 : 400, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
-      res.end(message);
-    }
-  });
-
+  // 资产数据、上传/导入、文件读取全部走内核 /api/assets；这里只保留 omni 自动收录开关。
   ctx.web.api(BASE + "api/status", async (_req: any, res: any) => {
     try {
-      jsonReply(res, 200, { ok: true, config: options.config(), stats: await options.library.stats() });
+      jsonReply(res, 200, { ok: true, config: options.config() });
     } catch (error) {
       jsonReply(res, 500, { ok: false, error: errorMessage(error) });
     }
@@ -502,115 +440,12 @@ export function registerAssetsPage(ctx: PluginContext, options: AssetsPageOption
     try {
       const body = await readBody(req, 32 * 1024);
       if (!isRecord(body)) throw new Error("请求体必须是 JSON 对象");
-      const next = await options.saveConfig(body);
-      jsonReply(res, 200, { ok: true, config: next });
-    } catch (error) {
-      jsonReply(res, 400, { ok: false, error: errorMessage(error) });
-    }
-  });
-
-  ctx.web.api(BASE + "api/list", async (req: any, res: any) => {
-    try {
-      const body = await readBody(req, 32 * 1024);
-      if (!isRecord(body)) throw new Error("请求体必须是 JSON 对象");
-      const result = await options.library.list({
-        kind: typeof body.kind === "string" ? body.kind : undefined,
-        source: typeof body.source === "string" ? body.source : undefined,
-        tag: typeof body.tag === "string" ? body.tag : undefined,
-        q: typeof body.q === "string" ? body.q : undefined,
-        favorite: body.favorite === true ? true : undefined,
-        sort: typeof body.sort === "string" ? body.sort : undefined,
-        limit: typeof body.limit === "number" ? body.limit : undefined,
-        offset: typeof body.offset === "number" ? body.offset : undefined,
-      });
-      jsonReply(res, 200, { ok: true, ...result });
-    } catch (error) {
-      jsonReply(res, 400, { ok: false, error: errorMessage(error) });
-    }
-  });
-
-  ctx.web.api(BASE + "api/detail", async (req: any, res: any) => {
-    try {
-      const body = await readBody(req, 16 * 1024);
-      if (!isRecord(body) || typeof body.id !== "string") throw new Error("缺少参数 id");
-      const result = await options.library.preview(body.id, body.previewChars);
-      jsonReply(res, 200, { ok: true, asset: result.record, previewKind: result.previewKind, text: result.text });
-    } catch (error) {
-      jsonReply(res, 400, { ok: false, error: errorMessage(error) });
-    }
-  });
-
-  ctx.web.api(BASE + "api/update", async (req: any, res: any) => {
-    try {
-      const body = await readBody(req, 64 * 1024);
-      if (!isRecord(body) || typeof body.id !== "string") throw new Error("缺少参数 id");
       const patch: Record<string, unknown> = {};
-      for (const key of ["title", "tags", "note", "prompt", "favorite", "metadata"]) {
+      for (const key of ["enabled", "autoComfy", "autoSvg", "autoSing", "autoDocuments"]) {
         if (Object.prototype.hasOwnProperty.call(body, key)) patch[key] = body[key];
       }
-      const asset = await options.library.update(body.id, patch);
-      jsonReply(res, 200, { ok: true, asset });
-    } catch (error) {
-      jsonReply(res, 400, { ok: false, error: errorMessage(error) });
-    }
-  });
-
-  ctx.web.api(BASE + "api/delete", async (req: any, res: any) => {
-    try {
-      const body = await readBody(req, 16 * 1024);
-      if (!isRecord(body) || typeof body.id !== "string") throw new Error("缺少参数 id");
-      const result = await options.library.remove(body.id, { deleteFile: body.deleteFile === true });
-      jsonReply(res, 200, { ok: true, removed: result.removed, fileDeleted: result.fileDeleted });
-    } catch (error) {
-      jsonReply(res, 400, { ok: false, error: errorMessage(error) });
-    }
-  });
-
-  ctx.web.api(BASE + "api/import", async (req: any, res: any) => {
-    try {
-      const body = await readBody(req, 64 * 1024);
-      if (!isRecord(body) || typeof body.path !== "string") throw new Error("缺少参数 path");
-      const asset = await options.library.registerFile({
-        path: body.path,
-        source: typeof body.source === "string" && body.source.trim() ? body.source : "import",
-        title: typeof body.title === "string" && body.title.trim() ? body.title : undefined,
-        tags: body.tags,
-        note: body.note,
-        metadata: isRecord(body.metadata) ? body.metadata : undefined,
-      });
-      jsonReply(res, 200, { ok: true, asset });
-    } catch (error) {
-      jsonReply(res, 400, { ok: false, error: errorMessage(error) });
-    }
-  });
-
-  ctx.web.api(BASE + "api/upload", async (req: any, res: any) => {
-    try {
-      const meta = metaFromHeader(req.headers?.["x-asset-meta"]);
-      const maxBytes = options.config().maxFileMiB * 1024 * 1024;
-      const declared = Number(req.headers?.["content-length"] ?? NaN);
-      if (Number.isFinite(declared) && declared > maxBytes) throw new Error(`文件超过单文件上限 ${options.config().maxFileMiB} MiB`);
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const chunk of req) {
-        const buf = Buffer.from(chunk);
-        size += buf.length;
-        if (size > maxBytes) throw new Error(`文件超过单文件上限 ${options.config().maxFileMiB} MiB`);
-        chunks.push(buf);
-      }
-      if (!size) throw new Error("上传文件为空");
-      const filename = typeof meta.filename === "string" ? meta.filename : "";
-      if (!filename) throw new Error("缺少上传文件名");
-      const asset = await options.library.saveBytes({
-        bytes: Buffer.concat(chunks),
-        filename,
-        mime: typeof meta.mime === "string" ? meta.mime : undefined,
-        title: typeof meta.title === "string" && meta.title.trim() ? meta.title : undefined,
-        tags: meta.tags,
-        note: meta.note,
-        source: typeof meta.source === "string" && meta.source.trim() ? meta.source : "upload",
-      });
-      jsonReply(res, 200, { ok: true, asset });
+      const next = await options.saveConfig(patch);
+      jsonReply(res, 200, { ok: true, config: next });
     } catch (error) {
       jsonReply(res, 400, { ok: false, error: errorMessage(error) });
     }

@@ -2,17 +2,16 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
-/** 资产库子插件：统一管理图片（ComfyUI / SVG / Agent 保存）、音频（唱歌）与文档（Agent 编辑）。 */
+/** 资产库子插件：内核 ctx.assets 的 omni 控制台入口与工具适配层。 */
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { PluginContext, ToolDefinitionLike } from "../../shared/context.ts";
 import { errorMessage, isRecord } from "../../shared/http.ts";
 import {
   ACCEPTED_ASSET_EXTENSIONS,
-  AssetLibrary,
   fileTypeOf,
   normalizeAssetConfig,
   normalizeAssetSource,
   type AssetConfig,
-  type AssetPersona,
 } from "./assets.ts";
 import { BASE, registerAssetsPage } from "./page.ts";
 
@@ -26,40 +25,50 @@ export async function apply(ctx: PluginContext): Promise<void> {
     ctx.logger.warn("读取资产库子插件配置失败，使用默认值", { error: errorMessage(error) });
   }
   const parent = ctx.get<any>("omni", false);
-  const library = new AssetLibrary({
-    root: async () => {
-      if (!parent?.workspaceRoot) throw new Error("缺少父插件 omni 服务，无法解析工作区路径");
-      return await parent.workspaceRoot();
-    },
-    config: () => cfg,
-  });
+  const assets = ctx.assets;
+  if (!assets) throw new Error("宿主未提供内核资产库接口 ctx.assets");
 
   const disposers = new Map<string, () => void>();
 
-  /**
-   * 解析宿主当前会话所属人格：用 personaId 定位唯一文件夹后缀，向宿主人格列表查询显示名。
-   * 查不到或旧宿主不提供列表时回退 personaId 作为名字；没有 personaId 视为公共资产。
-   */
-  const resolvePersona = async (sessionOrId: any, explicitName?: unknown): Promise<AssetPersona | null> => {
-    const id = typeof sessionOrId === "string"
-      ? sessionOrId.trim()
-      : (typeof sessionOrId?.personaId === "string" ? sessionOrId.personaId.trim() : "");
-    if (!id) return null;
-    let name = typeof explicitName === "string" ? explicitName.trim()
-      : (typeof sessionOrId?.personaName === "string" ? sessionOrId.personaName.trim() : "");
-    if (!name) {
-      try {
-        const personas = (ctx as any).personas ?? (typeof ctx.get === "function" ? ctx.get("personas", false) : undefined);
-        if (personas && typeof personas.list === "function") {
-          const list = await Promise.resolve(personas.list.call(personas));
-          if (Array.isArray(list)) {
-            const matched = list.find((item: any) => item && item.id === id);
-            if (typeof matched?.name === "string" && matched.name.trim()) name = matched.name.trim();
-          }
-        }
-      } catch { /* 查询人格名失败时回退 personaId */ }
+  const resolveWorkspaceAbs = async (raw: string): Promise<string> => {
+    const textValue = String(raw ?? "").trim();
+    if (!textValue) throw new Error("缺少 path");
+    if (isAbsolute(textValue)) return resolve(textValue);
+    if (parent?.resolveWorkspacePath) {
+      const resolved = await parent.resolveWorkspacePath(textValue);
+      return resolved.full;
     }
-    return { id, name: name || id };
+    const rootRaw = parent?.workspaceRoot;
+    const root = typeof rootRaw === "function" ? await rootRaw() : rootRaw;
+    if (!root) throw new Error("缺少父插件 omni 服务，无法解析工作区路径");
+    const rootAbs = resolve(String(root));
+    const full = resolve(rootAbs, textValue);
+    const rel = relative(rootAbs, full);
+    if (!rel || rel === ".." || rel.startsWith(".." + sep) || rel.startsWith("../") || isAbsolute(rel)) {
+      throw new Error(`路径越界：${textValue} 不在工作区内`);
+    }
+    return full;
+  };
+
+  const targetFromSession = (session: any): Record<string, unknown> => {
+    const entityId = typeof session?.entityId === "string" ? session.entityId.trim() : "";
+    if (entityId) return { scope: "entity", entityId };
+    return { scope: "plugin" };
+  };
+
+  const targetFromAutoInput = (input: any): Record<string, unknown> => {
+    const entityId = typeof input?.entityId === "string" ? input.entityId.trim() : "";
+    if (entityId) return { scope: "entity", entityId };
+    const personaId = typeof input?.personaId === "string" ? input.personaId.trim() : "";
+    if (/^ent_[A-Za-z0-9_-]+$/.test(personaId)) return { scope: "entity", entityId: personaId };
+    if (input?.scope === "temporary") {
+      return {
+        scope: "temporary",
+        ...(typeof input.ttlSeconds === "number" ? { ttlSeconds: input.ttlSeconds } : {}),
+        ...(typeof input.expiresAt === "string" ? { expiresAt: input.expiresAt } : {}),
+      };
+    }
+    return { scope: "plugin" };
   };
 
   const autoRegister = async (input: any): Promise<any | null> => {
@@ -71,17 +80,18 @@ export async function apply(ctx: PluginContext): Promise<void> {
       (source === "sing" && cfg.autoSing) ||
       (source === "document" && cfg.autoDocuments);
     if (!allowed) return null;
-    const path = typeof input.path === "string" ? input.path.trim() : "";
-    if (!path) return null;
-    const type = fileTypeOf(path);
+    const pathInput = typeof input.path === "string" ? input.path.trim() : "";
+    if (!pathInput) return null;
+    const type = fileTypeOf(pathInput);
     if (!type) return null;
     if (source === "document" && type.kind !== "document") return null;
     if ((source === "comfyui" || source === "svg") && type.kind !== "image") return null;
     if (source === "sing" && type.kind !== "audio") return null;
     try {
-      const persona = await resolvePersona(input.personaId ?? "", input.personaName);
-      return await library.registerFile({
-        path,
+      const full = await resolveWorkspaceAbs(pathInput);
+      return await assets.registerFile({
+        ...targetFromAutoInput(input),
+        path: full,
         source,
         kind: input.kind,
         title: input.title,
@@ -89,10 +99,9 @@ export async function apply(ctx: PluginContext): Promise<void> {
         note: input.note,
         prompt: input.prompt,
         metadata: isRecord(input.metadata) ? input.metadata : undefined,
-        ...(persona ? { persona } : {}),
       });
     } catch (error) {
-      ctx.logger.warn("资产库自动收录失败", { source, path, error: errorMessage(error) });
+      ctx.logger.warn("资产库自动收录失败", { source, path: pathInput, error: errorMessage(error) });
       return null;
     }
   };
@@ -108,9 +117,8 @@ export async function apply(ctx: PluginContext): Promise<void> {
 
   const saveFromArgs = async (args: any, session?: any): Promise<Record<string, unknown>> => {
     if (!cfg.enabled) return { status: "error", error: "资产库子插件已停用" };
-    if (!parent?.workspaceRoot) return { status: "error", error: "缺少父插件 omni 服务，无法解析工作区路径" };
     if (!isRecord(args)) return { status: "error", error: "参数必须是对象" };
-    const persona = await resolvePersona(session);
+    const target = targetFromSession(session);
     const path = typeof args.path === "string" ? args.path.trim() : "";
     const base64 = typeof args.base64 === "string" ? args.base64.trim() : "";
     const hasContent = typeof args.content === "string";
@@ -120,6 +128,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
     if (args.kind !== undefined && args.kind !== null && args.kind !== "" && !kind) return { status: "error", error: "kind 只支持 image / audio / document" };
     const source = normalizeAssetSource(args.source, "agent");
     const common = {
+      ...target,
       source,
       title: typeof args.title === "string" ? args.title : undefined,
       tags: args.tags,
@@ -130,29 +139,28 @@ export async function apply(ctx: PluginContext): Promise<void> {
     };
     let record;
     if (path) {
-      record = await library.registerFile({ ...common, path, kind, replaceMeta: true, ...(persona ? { persona } : {}) });
+      const full = await resolveWorkspaceAbs(path);
+      record = await assets.registerFile({ ...common, path: full, kind, replaceMeta: true });
     } else if (base64) {
       const dataUrlMime = /^data:([^;,]+)?(?:;[^,]*)?;base64,/i.exec(base64)?.[1];
       const bytes = Buffer.from(cleanBase64(base64), "base64");
       if (!bytes.length) return { status: "error", error: "base64 内容为空" };
-      record = await library.saveBytes({
+      record = await assets.saveBytes({
         ...common,
         bytes,
         filename: typeof args.filename === "string" ? args.filename : undefined,
         mime: typeof args.mime === "string" && args.mime.trim() ? args.mime : dataUrlMime,
         kind,
-        ...(persona ? { persona } : {}),
       });
     } else {
-      const bytes = Buffer.from(String(args.content), "utf8");
-      if (!bytes.length) return { status: "error", error: "content 内容为空" };
-      record = await library.saveBytes({
+      const content = String(args.content ?? "");
+      if (!Buffer.byteLength(content, "utf8")) return { status: "error", error: "content 内容为空" };
+      record = await assets.saveText({
         ...common,
-        bytes,
+        content,
         filename: typeof args.filename === "string" && args.filename.trim() ? args.filename : "未命名.md",
         mime: typeof args.mime === "string" ? args.mime : undefined,
         kind,
-        ...(persona ? { persona } : {}),
       });
     }
     return { status: "ok", asset: record };
@@ -161,11 +169,11 @@ export async function apply(ctx: PluginContext): Promise<void> {
   const saveTool: ToolDefinitionLike = {
     name: "omni_asset_save",
     description:
-      "资产库：保存/登记资产（图片、音频、文档）。path 登记工作区已有文件（在人格会话中会把文件复制进该人格专属文件夹并托管；无 personaId 的公共服务调用保持按路径引用）；base64 保存文件字节（适合 Agent 保存图片/音频）；content 保存文本为文档。人格上下文由宿主会话自动带入：该人格首次保存时在资产库目录自动创建「人格名-唯一后缀」文件夹，后续该人格的资产都保存到同一文件夹；无 personaId 视为公共资产，放在 files/ 下。自动识别类型（图片 png/jpg/webp/gif/bmp/avif/svg，音频 wav/mp3/ogg/opus/flac/m4a/aac，文档 md/markdown/txt/rst/html/json/csv/tsv/pdf/docx/doc），支持标题、标签、备注、提示词/歌词、收藏与 metadata。",
+      "资产库：保存/登记资产（图片、音频、文档）。path 登记工作区已有文件（由内核资产库索引路径引用）；base64 保存文件字节；content 保存文本为文档。内核按来源分域管理：角色实体会话自动写入该实体的角色资产，其他会话写入 omni 插件资产。自动识别类型（图片 png/jpg/webp/gif/bmp/avif/svg，音频 wav/mp3/ogg/opus/flac/m4a/aac，文档 md/markdown/txt/rst/html/json/csv/tsv/pdf/docx/doc），支持标题、标签、备注、提示词/歌词、收藏与 metadata。",
     schema: {
       type: "object",
       properties: {
-        path: { type: "string", description: "工作区内已有文件路径（与 base64/content 三选一，直接登记引用）" },
+        path: { type: "string", description: "工作区内已有文件路径（与 base64/content 三选一，登记引用）" },
         base64: { type: "string", description: "文件字节 base64（可带 data:...;base64, 前缀；与 path/content 三选一）" },
         content: { type: "string", description: "文本内容（保存为文档，filename 留空默认 未命名.md；与 path/base64 三选一）" },
         filename: { type: "string", description: "文件名（含扩展名，用于确定类型与默认标题；base64 时若无法由 mime 判断类型则必填）" },
@@ -193,10 +201,12 @@ export async function apply(ctx: PluginContext): Promise<void> {
 
   const listTool: ToolDefinitionLike = {
     name: "omni_asset_list",
-    description: "资产库：列出/搜索资产（图片、音频、文档），支持按类型、来源、标签、关键词、收藏筛选与分页，返回统计信息与文件缺失标记。",
+    description: "资产库：列出/搜索内核资产库资产（图片、音频、文档），支持按类型、来源、标签、关键词、收藏筛选与分页。角色实体会话默认查询该实体的角色资产；公共/临时/插件资产可按 scope 指定。",
     schema: {
       type: "object",
       properties: {
+        scope: { type: "string", enum: ["entity", "plugin", "public", "temporary"], description: "资产归属（可选；角色会话默认 entity，其它默认 plugin）" },
+        entityId: { type: "string", description: "scope=entity 时的角色实体 ID（可选，默认当前会话实体）" },
         kind: { type: "string", enum: ["image", "audio", "document"], description: "按类型筛选（可选）" },
         source: { type: "string", description: "按来源筛选，如 comfyui/svg/sing/document/agent/upload/import（可选）" },
         tag: { type: "string", description: "按标签精确筛选（可选）" },
@@ -209,11 +219,20 @@ export async function apply(ctx: PluginContext): Promise<void> {
       additionalProperties: false,
     },
     danger: "safe",
-    async run(args: any) {
+    async run(args: any, session?: any) {
       try {
         if (!cfg.enabled) return { status: "error", error: "资产库子插件已停用" };
         const input = isRecord(args) ? args : {};
-        const result = await library.list({
+        const defaultScope = typeof session?.entityId === "string" && session.entityId ? "entity" : "plugin";
+        const scope = input.scope === "entity" || input.scope === "plugin" || input.scope === "public" || input.scope === "temporary"
+          ? input.scope : defaultScope;
+        const entityId = typeof input.entityId === "string" && input.entityId.trim()
+          ? input.entityId.trim()
+          : (scope === "entity" && typeof session?.entityId === "string" ? session.entityId : undefined);
+        if (scope === "entity" && !entityId) return { status: "error", error: "scope=entity 需要提供 entityId" };
+        const result = await assets.list({
+          ...(scope ? { scope } : {}),
+          ...(entityId ? { entityId } : {}),
           kind: typeof input.kind === "string" ? input.kind : undefined,
           source: typeof input.source === "string" ? input.source : undefined,
           tag: typeof input.tag === "string" ? input.tag : undefined,
@@ -232,7 +251,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
 
   const getTool: ToolDefinitionLike = {
     name: "omni_asset_get",
-    description: "资产库：按资产 id 获取完整元数据（含工作区路径、缺失标记），可将 path 交给 omni_read / omni_file_read 查看内容。",
+    description: "资产库：按资产 id 获取完整元数据（含内核路径、归属、缺失标记与核验），可将 path 交给 omni_read / omni_file_read 查看内容（仅工作区内文件）。",
     schema: {
       type: "object",
       properties: { id: { type: "string", description: "资产 id" } },
@@ -245,7 +264,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
         if (!cfg.enabled) return { status: "error", error: "资产库子插件已停用" };
         const id = isRecord(args) && typeof args.id === "string" ? args.id.trim() : "";
         if (!id) return { status: "error", error: "缺少参数 id" };
-        const asset = await library.get(id);
+        const asset = await assets.get(id);
         if (!asset) return { status: "error", error: `资产不存在：${id}` };
         return { status: "ok", asset };
       } catch (error) {
@@ -256,7 +275,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
 
   const updateTool: ToolDefinitionLike = {
     name: "omni_asset_update",
-    description: "资产库：修改资产的标题、标签、备注、提示词/歌词、收藏或 metadata（不改变文件内容与路径）。",
+    description: "资产库：修改资产的标题、标签、备注、提示词/歌词、收藏或 metadata（不改变文件内容与路径；公共资产只能由内核控制台修改）。",
     schema: {
       type: "object",
       properties: {
@@ -281,7 +300,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
           if (Object.prototype.hasOwnProperty.call(args, key)) patch[key] = args[key];
         }
         if (!Object.keys(patch).length) return { status: "error", error: "没有要修改的字段" };
-        const asset = await library.update(args.id.trim(), patch);
+        const asset = await assets.update(args.id.trim(), patch);
         return { status: "ok", asset };
       } catch (error) {
         return { status: "error", error: errorMessage(error) };
@@ -291,7 +310,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
 
   const deleteTool: ToolDefinitionLike = {
     name: "omni_asset_delete",
-    description: "资产库：删除资产记录。资产库托管文件（Agent 保存/页面上传）会一并删除；引用的工作区已有文件默认保留，传 deleteFile=true 才同时删除源文件。",
+    description: "资产库：删除资产记录。内核托管文件（saveBytes/saveText 保存）会一并删除；登记引用的外部文件默认保留，传 deleteFile=true 才同时删除源文件。公共资产只能由内核控制台删除。",
     schema: {
       type: "object",
       properties: {
@@ -307,9 +326,9 @@ export async function apply(ctx: PluginContext): Promise<void> {
         if (!cfg.enabled) return { status: "error", error: "资产库子插件已停用" };
         const id = isRecord(args) && typeof args.id === "string" ? args.id.trim() : "";
         if (!id) return { status: "error", error: "缺少参数 id" };
-        const result = await library.remove(id, { deleteFile: isRecord(args) && args.deleteFile === true });
-        if (!result.removed) return { status: "error", error: `资产不存在：${id}` };
-        return { status: "ok", id, removed: true, fileDeleted: result.fileDeleted };
+        const result = await assets.remove(id, { deleteFile: isRecord(args) && args.deleteFile === true });
+        if (result && result.removed === false) return { status: "error", error: `资产不存在：${id}` };
+        return { status: "ok", id, removed: true, fileDeleted: Boolean(result?.fileDeleted) };
       } catch (error) {
         return { status: "error", error: errorMessage(error) };
       }
@@ -339,10 +358,9 @@ export async function apply(ctx: PluginContext): Promise<void> {
   };
 
   const status = () =>
-    `功能状态：${cfg.enabled ? "已启用" : "已停用"} · 资产目录：工作区/${cfg.libraryDir} · 自动收录：ComfyUI ${cfg.autoComfy ? "开" : "关"} / SVG ${cfg.autoSvg ? "开" : "关"} / 唱歌 ${cfg.autoSing ? "开" : "关"} / 文档 ${cfg.autoDocuments ? "开" : "关"} · 单文件上限 ${cfg.maxFileMiB} MiB`;
+    `功能状态：${cfg.enabled ? "已启用" : "已停用"} · 存储：内核资产库（公共 / 角色 / 插件 / 临时） · 自动收录：ComfyUI ${cfg.autoComfy ? "开" : "关"} / SVG ${cfg.autoSvg ? "开" : "关"} / 唱歌 ${cfg.autoSing ? "开" : "关"} / 文档 ${cfg.autoDocuments ? "开" : "关"}`;
 
   registerAssetsPage(ctx, {
-    library,
     config: () => ({ ...cfg }),
     saveConfig: async (patch) => {
       const next = normalizeAssetConfig({ ...cfg, ...patch });
@@ -354,26 +372,29 @@ export async function apply(ctx: PluginContext): Promise<void> {
     status,
   });
 
-  // 对 ComfyUI / SVG / 唱歌 / 文档写入提供自动收录服务；其它子插件按需调用，失败不影响主流程。
+  // 对 ComfyUI / SVG / 唱歌 / 文档写入提供自动收录服务；实际写入内核资产库。
   ctx.provide("omni-assets", {
     apiVersion: "1.0.0",
     isEnabled: () => cfg.enabled,
     getConfig: () => ({ ...cfg }),
     extensions: ACCEPTED_ASSET_EXTENSIONS,
     autoRegister,
-    registerFile: async (input: any) => library.registerFile(input),
-    saveBytes: async (input: any) => library.saveBytes(input),
-    list: async (query: any) => library.list(isRecord(query) ? query : {}),
-    get: async (id: any) => library.get(id),
-    update: async (id: any, patch: any) => library.update(id, patch),
-    remove: async (id: any, options?: any) => library.remove(id, isRecord(options) ? options : {}),
+    registerFile: async (input: any) => {
+      const full = await resolveWorkspaceAbs(String(input?.path ?? ""));
+      return await assets.registerFile({ ...input, ...targetFromAutoInput(input), path: full });
+    },
+    saveBytes: async (input: any) => await assets.saveBytes({ ...input, ...targetFromAutoInput(input) }),
+    list: async (query: any) => await assets.list(isRecord(query) ? query : {}),
+    get: async (id: any) => await assets.get(String(id ?? "")),
+    update: async (id: any, patch: any) => await assets.update(String(id ?? ""), isRecord(patch) ? patch : {}),
+    remove: async (id: any, options?: any) => await assets.remove(String(id ?? ""), isRecord(options) ? options : {}),
   });
 
   syncTools();
   ctx.effect?.(() => () => {
     for (const name of [...disposers.keys()]) unregister(name);
   });
-  ctx.logger.info("资产库子插件已启动", { enabled: cfg.enabled, libraryDir: cfg.libraryDir });
+  ctx.logger.info("资产库子插件已启动（内核 ctx.assets）", { enabled: cfg.enabled });
 }
 
 export { BASE };

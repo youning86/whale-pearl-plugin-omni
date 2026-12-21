@@ -45,6 +45,19 @@ export type PluginContext = {
   };
   provide(name: string, value: unknown): void;
   get<T = any>(name: string, strict?: boolean): T | undefined;
+  /** 内核级资产库（新宿主提供；旧宿主可检测后降级）。 */
+  assets?: {
+    saveBytes(input: any): Promise<any>;
+    saveText(input: any): Promise<any>;
+    registerFile(input: any): Promise<any>;
+    list(query?: any): Promise<any>;
+    get(id: string): Promise<any | null>;
+    update(id: string, patch: any): Promise<any>;
+    remove(id: string, options?: any): Promise<any>;
+    readFile(id: string): Promise<any>;
+    preview(id: string, maxChars?: number): Promise<any>;
+    stats(query?: any): Promise<any>;
+  };
   /** 宿主公开人格列表（旧宿主可能没有）；用于按人格 ID 解析人格显示名。 */
   personas?: {
     list(): Promise<Array<{ id: string; name?: string }>> | Array<{ id: string; name?: string }>;

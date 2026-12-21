@@ -47,11 +47,13 @@ async function autoRegisterDocument(deps: Deps, path: string, action: "write" | 
     const service = deps.assetService?.();
     if (!service || typeof service.autoRegister !== "function") return null;
     const personaId = typeof session?.personaId === "string" ? session.personaId : "";
+    const entityId = typeof session?.entityId === "string" ? session.entityId : "";
     const record = await service.autoRegister({
       path,
       source: "document",
       kind: "document",
       metadata: { lastAction: action, lastEditedBy: "agent" },
+      ...(entityId ? { entityId } : {}),
       ...(personaId ? { personaId } : {}),
     });
     return record && typeof record.id === "string" ? record : null;

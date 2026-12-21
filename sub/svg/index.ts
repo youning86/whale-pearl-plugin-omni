@@ -76,7 +76,8 @@ export async function apply(ctx: PluginContext): Promise<void> {
               source: "svg",
               kind: "image",
               title: filename.replace(/\.svg$/i, ""),
-              ...(typeof session?.personaId === "string" && session.personaId.trim() ? { personaId: session.personaId.trim() } : {}),
+              ...(typeof session?.entityId === "string" && session.entityId.trim() ? { entityId: session.entityId.trim() } : {}),
+                ...(typeof session?.personaId === "string" && session.personaId.trim() ? { personaId: session.personaId.trim() } : {}),
               metadata: {
                 filename,
                 ...(info.width ? { width: info.width } : {}),

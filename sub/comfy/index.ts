@@ -134,6 +134,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
                 kind: "image",
                 title: promptText ? promptText.slice(0, 60) : name.replace(/\.[^.]+$/, ""),
                 prompt: promptText,
+                ...(typeof session?.entityId === "string" && session.entityId.trim() ? { entityId: session.entityId.trim() } : {}),
                 ...(typeof session?.personaId === "string" && session.personaId.trim() ? { personaId: session.personaId.trim() } : {}),
                 metadata: {
                   promptId: result.promptId,
