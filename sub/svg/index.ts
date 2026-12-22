@@ -78,6 +78,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
               kind: "image",
               title: filename.replace(/\.svg$/i, ""),
               metadata: {
+                imageOrigin: "generated",
                 filename,
                 ...(info.width ? { width: info.width } : {}),
                 ...(info.height ? { height: info.height } : {}),
@@ -85,6 +86,12 @@ export async function apply(ctx: PluginContext): Promise<void> {
               },
             });
             if (record && typeof record.id === "string") assetId = record.id;
+            if (assetId && typeof ctx.get === "function") {
+              const imageSafety = ctx.get<any>("imageSafety", false);
+              if (imageSafety && typeof imageSafety.annotateAsset === "function") {
+                try { await imageSafety.annotateAsset(assetId); } catch { /* 安全标注失败不阻塞画图 */ }
+              }
+            }
           } catch { /* 内核资产登记失败不影响画图结果 */ }
         }
         return { status: "ok", path: resolved.relativePath, bytes: info.bytes, ...(info.width ? { width: info.width } : {}), ...(info.height ? { height: info.height } : {}), ...(info.viewBox ? { viewBox: info.viewBox } : {}), ...(assetId ? { assetId } : {}) };

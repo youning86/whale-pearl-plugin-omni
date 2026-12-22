@@ -105,6 +105,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
       try {
         if (!cfg.enabled) return { status: "error", error: "ComfyUI 子插件已停用" };
         if (!parentWriteEnabled) return { status: "error", error: "主插件的「写」功能已禁用" };
+        const imageSafety = typeof ctx.get === "function" ? ctx.get<any>("imageSafety", false) : null;
         if (typeof parent?.featureEnabled === "function") {
           try {
             const enabled = await parent.featureEnabled("write");
@@ -118,7 +119,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
         const promptText = typeof input.prompt === "string" ? input.prompt.trim() : "";
         const negativeText = typeof input.negativePrompt === "string" ? input.negativePrompt.trim() : cfg.negativePrompt;
         const numberOr = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
-        const saved: Array<{ path: string; filename: string; bytes: number; assetId?: string }> = [];
+        const saved: Array<{ path: string; filename: string; bytes: number; assetId?: string; safetyStatus?: string }> = [];
         for (const image of result.images) {
           const name = safeFilename(image.filename, "comfy.png");
           const relative = `${cfg.outputDir.replace(/\/+$/, "")}/${name}`;
@@ -136,6 +137,7 @@ export async function apply(ctx: PluginContext): Promise<void> {
                 title: promptText ? promptText.slice(0, 60) : name.replace(/\.[^.]+$/, ""),
                 prompt: promptText,
                 metadata: {
+                  imageOrigin: "generated",
                   promptId: result.promptId,
                   seed: result.seed,
                   checkpoint: result.checkpoint,
@@ -153,7 +155,14 @@ export async function apply(ctx: PluginContext): Promise<void> {
               if (record && typeof record.id === "string") assetId = record.id;
             } catch { /* 内核资产登记失败不影响生图结果 */ }
           }
-          saved.push({ path: resolved.relativePath, filename: image.filename, bytes: image.bytes.length, ...(assetId ? { assetId } : {}) });
+          let safetyStatus: string | undefined;
+          if (assetId && imageSafety && typeof imageSafety.annotateAsset === "function") {
+            try {
+              const annotated = await imageSafety.annotateAsset(assetId);
+              if (annotated?.safety?.status) safetyStatus = String(annotated.safety.status);
+            } catch { /* 安全标注失败不阻塞生图 */ }
+          }
+          saved.push({ path: resolved.relativePath, filename: image.filename, bytes: image.bytes.length, ...(assetId ? { assetId } : {}), ...(safetyStatus ? { safetyStatus } : {}) });
         }
         return {
           status: "ok",
