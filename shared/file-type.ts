@@ -45,10 +45,7 @@ export function fileTypeOf(nameOrExt: string): AssetFileType | null {
   return FILE_TYPES[ext] ?? null;
 }
 
-export function assetTargetFromSession(session: any): Record<string, unknown> {
-  const entityId = typeof session?.entityId === "string" ? session.entityId.trim() : "";
-  if (entityId) return { scope: "entity", entityId };
-  const personaId = typeof session?.personaId === "string" ? session.personaId.trim() : "";
-  if (/^ent_[A-Za-z0-9_-]+$/.test(personaId)) return { scope: "entity", entityId: personaId };
+/** 插件只能管理自己的资产：omni 产出统一登记为 omni 插件资产，不再按会话写入角色资产。 */
+export function assetTargetFromSession(_session: any): Record<string, unknown> {
   return { scope: "plugin" };
 }
